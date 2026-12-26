@@ -155,13 +155,14 @@ class TestSpawnEnvScrubsVenvPath:
         scripts.mkdir(parents=True)
         (venv / "pyvenv.cfg").write_text("home = ...")
 
-        original = os.pathsep.join([str(scripts), r"C:\Windows\System32"])
+        system_dir = tmp_path / "system"
+        system_dir.mkdir()
+        original = os.pathsep.join([str(scripts), str(system_dir)])
         monkeypatch.setenv("PATH", original)
 
         env = Spawner()._spawn_env()
         parts = env.get("PATH", "").split(os.pathsep)
-        assert str(scripts) not in parts
-        assert r"C:\Windows\System32" in parts
+        assert parts == [str(system_dir)]
 
     def test_uv_internal_pythonhome_is_stripped(self, fresh_env, monkeypatch):
         # uv's launch shim records its driver interpreter here. Because
