@@ -41,7 +41,7 @@ pythonw.exe -m ida_pro_mcp.installer.service._windows.runner --config <service.j
 
 `runner` 负责读取配置、设置 `IDA_PRO_HOME`、重定向日志，并通过 `CREATE_NO_WINDOW` 启动代理子进程。代理无论以何种状态退出，监督器都会等待 5 秒后使用全新进程启动；整个过程不再使用批处理或控制台窗口。
 
-监督器使用 Windows Job Object 管理代理进程：停止或更新计划任务时，代理监听器会随监督器一起退出；IDA 子进程允许脱离该 Job，因此已经打开的无界面 IDA 会话不会因为重启代理而被强制关闭。
+监督器使用 Windows Job Object 管理代理进程：停止或更新计划任务时，代理监听器会随监督器一起退出；IDA 子进程允许脱离该 Job。当最后一个客户端正常释放租约时，IDA 进程会保存并退出。
 
 ## 运维建议
 
@@ -51,3 +51,6 @@ pythonw.exe -m ida_pro_mcp.installer.service._windows.runner --config <service.j
 - 服务进程不会可靠继承交互式 shell 环境，因此推荐显式传入 `--ida-home`，把路径写入 `service.json`。具体路径会在注册任务前立即验证。
 - 安装器启动任务后会等待监听端口就绪；端口冲突或启动失败不会错误地报告为成功。使用 `service status` 可查看配置 URL 和 `healthy` 状态。
 - `streamable-http` 是默认传输；只有兼容旧客户端时才需要显式选择 `sse`。
+
+
+使用非回环监听地址时，请为运行计划任务的 Windows 用户设置持久环境变量 `IDA_MCP_AUTH_TOKEN`，并在客户端配置 Bearer 请求头。服务配置保存权限组和工具配置集，令牌由运行环境提供。详见[远程访问](remote-access.md)。

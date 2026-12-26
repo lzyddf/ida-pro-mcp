@@ -18,9 +18,10 @@ def test_function_payload_uses_canonical_start_address(monkeypatch):
         raising=False,
     )
 
+    monkeypatch.setattr(funcs.ida_funcs, "calc_func_size", lambda _fn: 0x90)
     result = funcs.get_function(0x401042)
 
-    assert result == {"address": "0x401000", "name": "main", "size": "0x80"}
+    assert result == {"address": "0x401000", "name": "main", "size": "0x90"}
 
 
 def test_get_callers_deduplicates_by_canonical_function(monkeypatch):
@@ -61,6 +62,7 @@ def test_get_callees_uses_processor_call_detection(monkeypatch):
     monkeypatch.setattr(functions.idautils, "DecodeInstruction", instructions.get, raising=False)
     monkeypatch.setattr(functions.ida_idp, "is_call_insn", lambda insn: insn is not jump, raising=False)
     monkeypatch.setattr(functions, "_DIRECT_CALL_OP_TYPES", (direct.type,))
+    monkeypatch.setattr(functions.idautils, "CodeRefsFrom", lambda *_: [])
     monkeypatch.setattr(functions.idc, "get_name", lambda _ea: "callee", raising=False)
     monkeypatch.setattr(functions.idaapi, "get_func", lambda _ea: None, raising=False)
 

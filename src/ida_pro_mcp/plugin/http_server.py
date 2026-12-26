@@ -5,7 +5,7 @@ Listens on a localhost-only socket and dispatches requests to the
 thread that called :meth:`Server.serve_in_current_thread`: ``idat -A``
 has no Qt event loop, so a worker-thread server would deadlock the
 moment any ``@idaread`` / ``@idawrite`` handler trampolined through
-``execute_sync`` (the main thread, blocked in ``serve_forever``, would
+``execute_sync`` (the main thread waiting for requests would
 never service the queued callback). Running the request loop on the
 IDA main thread itself lets those handlers short-circuit ``execute_sync``
 to a direct call.
@@ -20,7 +20,10 @@ from __future__ import annotations
 import http.server
 import json
 import logging
+import secrets
 import threading
+import time
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
@@ -73,9 +76,11 @@ class _RPCHTTPServer(http.server.HTTPServer):
     server would deadlock ``@idaread`` handlers in headless mode.
     """
 
-    def __init__(self, server_address, registry: RPCRegistry):
+    def __init__(self, server_address, registry: RPCRegistry, rpc_token: str | None = None):
+        self.rpc_token = rpc_token
         super().__init__(server_address, JSONRPCRequestHandler)
         self.registry = registry
+        self.last_activity = time.monotonic()
 
 
 class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
@@ -125,6 +130,7 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
         self._discard_unread_body(_MAX_REQUEST_BYTES)
 
     def _send_json(self, payload: dict[str, Any]) -> None:
+        self.server.last_activity = time.monotonic()
         body = json.dumps(payload).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -136,6 +142,13 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
         self._send_json(make_error_response(code, message, request_id=request_id))
 
     def do_POST(self) -> None:
+        token = self.server.rpc_token
+        if token and not secrets.compare_digest(
+            self.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()
+        ):
+            self.close_connection = True
+            self.send_error(401, "Unauthorized")
+            return
         parsed = urlparse(self.path)
         path_ok = parsed.path == HTTP_ENDPOINT_PATH
 
@@ -227,10 +240,7 @@ class Server:
     The serve loop runs on the *calling* thread (the headless bootstrap's
     main thread). Each request is handled inline on that thread so
     ``@idaread`` / ``@idawrite`` decorated handlers see ``execute_sync``
-    running them without trampolining -- there is no Qt loop in
-    ``idat -A`` to drain the queue otherwise. :meth:`stop` from any
-    thread (e.g. the kill-switch watcher / signal handler) wakes
-    ``serve_forever`` cleanly on its next ``select`` poll.
+    running them inline. Shutdown requests are checked between requests.
 
     The socket is bound synchronously by :meth:`bind`; port conflicts
     surface as :class:`OSError` so the caller can react before publishing
@@ -242,20 +252,15 @@ class Server:
         host: str = DEFAULT_HOST,
         port: int = 0,
         registry: RPCRegistry | None = None,
+        rpc_token: str | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self.registry = registry or default_registry
+        self._rpc_token = rpc_token
         self._server: _RPCHTTPServer | None = None
-        # ``True`` while ``serve_forever`` is running. We need this because
-        # ``HTTPServer.shutdown`` blocks on an internal ``Event`` that is
-        # only set by ``serve_forever`` on exit -- calling ``shutdown``
-        # before ``serve_forever`` ever started would block forever.
         self._serving = False
-        # Serialises ``stop()``: the kill-switch watcher and the main
-        # thread's ``finally`` cleanup both race to clear ``_server``;
-        # the lock makes the second caller a no-op rather than a double
-        # ``server_close``.
+        self._stop_requested = False
         self._stop_lock = threading.Lock()
 
     @property
@@ -288,55 +293,44 @@ class Server:
         if self._server is not None:
             return
         try:
-            self._server = _RPCHTTPServer((self.host, self.port), self.registry)
+            self._stop_requested = False
+            self._server = _RPCHTTPServer((self.host, self.port), self.registry, self._rpc_token)
         except OSError as e:
             logger.error("Failed to bind MCP server to %s:%d: %s", self.host, self.port, e)
             self._server = None
             raise
         logger.info("MCP server listening at http://%s:%d", self.host, self.bound_port)
 
-    def serve_in_current_thread(self) -> None:
-        """Bind (if needed) and run ``serve_forever`` inline on this thread.
+    @property
+    def last_activity(self) -> float:
+        return self._server.last_activity if self._server else time.monotonic()
 
-        Returns when another thread calls :meth:`stop` (the kill-switch
-        watcher / signal handler in headless mode). Any exception raised
-        during serving is logged and swallowed so the caller's ``finally``
-        cleanup runs reliably; we do *not* re-raise because that would
-        skip ``server_close`` and leak the listening socket.
-        """
-        self.bind()
-        if self._server is None:
-            raise RuntimeError("Server worker started before socket bind")
-        self._serving = True
+    def request_stop(self) -> None:
+        """Signal-safe notification. The foreground loop owns socket teardown."""
+        self._stop_requested = True
+
+    def serve_in_current_thread(self, *, should_stop: Callable[[], bool] | None = None) -> None:
+        """Run handlers inline without waiting for shutdown on the serving thread."""
+        with self._stop_lock:
+            self.bind()
+            server = self._server
+            if server is None or self._serving:
+                raise RuntimeError("RPC server unavailable or already serving")
+            self._serving = True
         try:
-            self._server.serve_forever()
-        except Exception:
-            logger.exception("MCP server crashed; the headless session will exit")
+            server.timeout = 0.2
+            while not self._stop_requested and not (should_stop and should_stop()):
+                server.handle_request()
         finally:
-            self._serving = False
+            with self._stop_lock:
+                self._serving = False
+                self._server = None
+                server.server_close()
 
     def stop(self) -> None:
-        """Stop the server; safe to call from any thread, idempotent.
-
-        ``HTTPServer.shutdown`` blocks on an internal ``Event`` that
-        ``serve_forever`` only sets on exit, so calling it before the
-        loop ever started would deadlock. We therefore only shut down
-        when ``_serving`` is set; otherwise we close the socket directly
-        (covers the bind-but-never-serve cleanup path used by tests and
-        bind-failure handling).
-
-        Idempotent under concurrent callers: both the watcher thread
-        and the main thread's cleanup routine race to call ``stop``;
-        ``_stop_lock`` serialises them so the second caller observes
-        ``_server is None`` and exits without attempting a double
-        ``server_close``.
-        """
+        """Request a running loop to stop or close a bound but idle server."""
         with self._stop_lock:
-            srv = self._server
-            if srv is None:
-                return
-            self._server = None
-            if self._serving:
-                srv.shutdown()
-            srv.server_close()
-        logger.info("MCP server stopped")
+            self.request_stop()
+            if not self._serving and self._server is not None:
+                self._server.server_close()
+                self._server = None

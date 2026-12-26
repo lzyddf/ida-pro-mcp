@@ -14,6 +14,7 @@ from ..doc import Doc
 from ..errors import IDAError, IDAErrorKind
 from ..format import format_ea, parse_ea
 from ..ida_sync import idaread
+from ..memory import read_exact
 from ..models import ByteSearchResult
 from ..ranges import validate_range
 from ..registry import jsonrpc
@@ -60,9 +61,14 @@ def _matches(image: bytes, mask: bytes, start: int, end: int, segment: str | Non
             if match == ida_idaapi.BADADDR or match + size > stop:
                 break
             # A wildcard can match bytes that have no value in the database.
-            raw = ida_bytes.get_bytes(match, size, 0)
-            if raw is not None and len(raw) == size:
-                yield match
+            try:
+                read_exact(match, size)
+            except IDAError:
+                cursor = ida_bytes.next_inited(match, stop)
+                if cursor == ida_idaapi.BADADDR:
+                    break
+                continue
+            yield match
             cursor = match + 1
 
 

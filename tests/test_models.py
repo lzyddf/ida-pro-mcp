@@ -20,7 +20,12 @@ from ida_pro_mcp.plugin import models
 # "Optional" means ``NotRequired[...]`` in the TypedDict; required keys must
 # always appear in valid responses.
 _EXPECTED_FIELDS: list[tuple[type, set[str], set[str]]] = [
-    (models.Metadata, {"path", "module", "base", "size", "md5", "sha256", "crc32", "filesize"}, set()),
+    (models.Metadata, {"path", "module", "base", "size", "md5", "sha256", "crc32", "filesize", "processor", "bitness", "byte_order", "file_type"}, set()),
+    (models.DatabaseHealth, {"pid", "idb_path", "ida_version", "processor", "analysis_ready", "hexrays_ready"}, set()),
+    (models.Export, {"address", "name", "ordinal", "forwarder"}, set()),
+    (models.CallEdge, {"source", "target"}, set()),
+    (models.CallGraph, {"nodes", "edges", "truncated"}, set()),
+    (models.FunctionLookup, {"query", "function", "error"}, set()),
     (models.Function, {"address", "name", "size"}, set()),
     (models.ConvertedNumber, {"decimal", "hexadecimal", "bytes", "ascii", "binary"}, set()),
     (models.Page, {"data", "total", "next_offset"}, set()),

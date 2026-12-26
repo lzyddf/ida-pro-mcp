@@ -9,12 +9,13 @@ import ida_typeinf
 import idaapi
 import idautils
 
+from ..caches import cached_rows
 from ..format import format_ea
 from ..ida_sync import idaread
 from ..models import Global, Import, Page, Segment, String
 from ..params import FilterParam, PageCountParam, PageOffsetParam
 from ..registry import jsonrpc
-from ._helpers import paginate, substring_filter
+from ._helpers import indexed_page, paginate, substring_filter
 
 logger = logging.getLogger(__name__)
 
@@ -56,12 +57,16 @@ def list_globals(
     filter: FilterParam = "",
 ) -> Page[Global]:
     """List globals in the database (paginated, optionally filtered)"""
-    items: list[Global] = [
+    return paginate(substring_filter(global_rows(), filter, "name"), offset, count)
+
+
+@cached_rows
+def global_rows() -> list[Global]:
+    return [
         Global(address=format_ea(addr), name=name)
         for addr, name in idautils.Names()
         if not idaapi.get_func(addr)
     ]
-    return paginate(substring_filter(items, filter, "name"), offset, count)
 
 
 def _make_import_accumulator(rv: list[Import], module_name: str):
@@ -85,11 +90,16 @@ def list_imports(
     count: PageCountParam = 100,
 ) -> Page[Import]:
     """List all imported symbols with their name and module (paginated)"""
+    return paginate(import_rows(), offset, count)
+
+
+@cached_rows
+def import_rows() -> list[Import]:
     rv: list[Import] = []
     for module_idx in range(ida_nalt.get_import_module_qty()):
         module_name = ida_nalt.get_import_module_name(module_idx) or "<unnamed>"
         ida_nalt.enum_import_names(module_idx, _make_import_accumulator(rv, module_name))
-    return paginate(rv, offset, count)
+    return rv
 
 
 @jsonrpc
@@ -100,6 +110,11 @@ def list_strings(
     filter: FilterParam = "",
 ) -> Page[String]:
     """List strings in the database (paginated, optionally filtered)"""
+    return paginate(substring_filter(string_rows(), filter, "string"), offset, count)
+
+
+@cached_rows
+def string_rows() -> list[String]:
     strings: list[String] = []
     for item in idautils.Strings():
         if item is None:
@@ -111,7 +126,7 @@ def list_strings(
             continue
         if text:
             strings.append(String(address=format_ea(item.ea), length=item.length, string=text))
-    return paginate(substring_filter(strings, filter, "string"), offset, count)
+    return strings
 
 
 def _format_local_type(ordinal: int, tif: ida_typeinf.tinfo_t) -> str:
@@ -140,21 +155,25 @@ def _format_local_type(ordinal: int, tif: ida_typeinf.tinfo_t) -> str:
     return "".join(pieces)
 
 
-def _local_type_entries() -> list[dict[str, str]]:
-    """Materialise every local type as a ``{"name", "decl"}`` row.
-
-    Wrapped in dicts so :func:`substring_filter` (which keys on field name)
-    can filter on ``name`` without re-parsing the rendered declaration.
-    """
-    rows: list[dict[str, str]] = []
+@cached_rows
+def type_index() -> list[tuple[int, str, bool]]:
+    """Retain ordinals and names only. SWIG objects belong to the current call."""
+    rows = []
     idati = ida_typeinf.get_idati()
     for ordinal in range(1, ida_typeinf.get_ordinal_limit(idati)):
         tif = ida_typeinf.tinfo_t()
-        if not tif.get_numbered_type(idati, ordinal):
-            continue
-        name = tif.get_type_name() or f"<Anonymous Type #{ordinal}>"
-        rows.append({"name": name, "decl": _format_local_type(ordinal, tif)})
+        if tif.get_numbered_type(idati, ordinal):
+            name = tif.get_type_name() or f"<Anonymous Type #{ordinal}>"
+            rows.append((ordinal, name, tif.is_udt()))
     return rows
+
+
+def type_by_ordinal(ordinal: int):
+    tif = ida_typeinf.tinfo_t()
+    if not tif.get_numbered_type(ida_typeinf.get_idati(), ordinal):
+        type_index.cache_clear()
+        raise RuntimeError("Local types changed during listing")
+    return tif
 
 
 @jsonrpc
@@ -167,6 +186,10 @@ def list_segments() -> list[Segment]:
     and the bitness. Useful as an early "what's in this binary" overview
     before drilling into specific addresses.
     """
+    return segment_rows()
+
+
+def segment_rows() -> list[Segment]:
     rv: list[Segment] = []
     for start in idautils.Segments():
         seg = ida_segment.getseg(start)
@@ -196,5 +219,8 @@ def list_local_types(
     filter: FilterParam = "",
 ) -> Page[str]:
     """List Local types in the database (paginated, optionally filtered by name)"""
-    rows = substring_filter(_local_type_entries(), filter, "name")
-    return paginate([row["decl"] for row in rows], offset, count)
+    needle = filter.casefold()
+    ids = [ordinal for ordinal, name, _ in type_index() if needle in name.casefold()]
+    return indexed_page(
+        len(ids), offset, count, lambda i: _format_local_type(ids[i], type_by_ordinal(ids[i]))
+    )

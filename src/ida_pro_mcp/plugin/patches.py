@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import ida_auto
 import ida_bytes
 
+from .caches import cached_rows
 from .decomp import invalidate_decompiler_cache
 from .errors import IDAError, IDAErrorKind, ensure_ok
 from .format import format_ea
@@ -35,6 +36,11 @@ def collect_patches(start: int, end: int) -> list[Patch]:
 
     ensure_ok(ida_bytes.visit_patched_bytes(start, end, collect) == 0, "Failed to read IDB patches")
     return sorted(patches, key=lambda patch: patch.address)
+
+
+@cached_rows
+def patch_rows(start: int, end: int) -> list[Patch]:
+    return collect_patches(start, end)
 
 
 def _read_patch_target(start: int, end: int) -> bytes:
@@ -67,13 +73,13 @@ def _rollback_write(start: int, before: bytes, previously_patched: set[int]) -> 
     return failed
 
 
-def _refresh_analysis(addresses: Iterable[int]) -> None:
+def _refresh_analysis(addresses: Iterable[int]) -> bool:
     invalidate_decompiler_cache()
     try:
         heads = {ida_bytes.get_item_head(ea) for ea in addresses}
         code = sorted(ea for ea in heads if ida_bytes.is_code(ida_bytes.get_flags(ea)))
         if not code:
-            return
+            return True
         end = ida_bytes.get_item_end(code[-1])
         # Patched operands can change cross-references even when IDA keeps the
         # instruction boundaries. A headless worker must process this queue itself.
@@ -81,8 +87,11 @@ def _refresh_analysis(addresses: Iterable[int]) -> None:
             ida_auto.auto_mark(ea, ida_auto.AU_USED)
         if ida_auto.auto_wait_range(code[0], end) < 0:
             logger.warning("Reanalysis of patched instructions was interrupted")
+            return False
+        return True
     except Exception:
         logger.exception("Failed to reanalyze patched instructions")
+        return False
 
 
 def apply_bytes(start: int, replacement: bytes, expected: bytes | None = None) -> bytes:
@@ -116,10 +125,11 @@ def apply_bytes(start: int, replacement: bytes, expected: bytes | None = None) -
             IDAErrorKind.OPERATION_FAILED,
         ) from exc
     finally:
-        _refresh_analysis(
+        refreshed = _refresh_analysis(
             ea for ea, (old, new) in enumerate(zip(before, replacement, strict=True), start) if old != new
         )
 
+    ensure_ok(refreshed, "Patch applied, but instruction reanalysis failed. Use reanalyse_range to refresh.")
     return before
 
 
@@ -139,5 +149,6 @@ def revert_range(start: int, end: int) -> int:
                 raise IDAError(message, IDAErrorKind.OPERATION_FAILED) from exc
             ensure_ok(ok, message)
     finally:
-        _refresh_analysis(attempted)
+        refreshed = _refresh_analysis(attempted)
+    ensure_ok(refreshed, "Patches reverted, but instruction reanalysis failed. Use reanalyse_range to refresh.")
     return len(patches)

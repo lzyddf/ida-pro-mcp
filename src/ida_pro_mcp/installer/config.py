@@ -13,7 +13,8 @@ from ..plugin.constants import (
     DEFAULT_TIMEOUT_S,
     MCP_SERVER_NAME,
 )
-from ..runtime_args import Transport, build_serve_argv
+from ..policy import ToolPolicy
+from ..runtime_args import Transport, build_serve_argv, is_loopback
 from ..spawner.locator import IDA_HOME_ENV_VAR, locate_idat_in_home
 from .proxy_python import collect_python_env, get_python_executable
 
@@ -97,12 +98,16 @@ def _build_http_config(*, transport: str, host: str, port: int) -> dict[str, Any
     """
     if transport not in _HTTP_TRANSPORT_PATHS:
         raise ValueError(f"unsupported HTTP transport {transport!r}")
-    url = f"http://{host}:{port}{_HTTP_TRANSPORT_PATHS[transport]}"
-    return {
+    address = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    url = f"http://{address}:{port}{_HTTP_TRANSPORT_PATHS[transport]}"
+    config: dict[str, Any] = {
         "url": url,
         "timeout": DEFAULT_TIMEOUT_S,
         "disabled": False,
     }
+    if not is_loopback(host) or os.environ.get("IDA_MCP_AUTH_TOKEN", "").strip():
+        config["headers"] = {"Authorization": "Bearer REPLACE_WITH_IDA_MCP_AUTH_TOKEN"}
+    return config
 
 
 def build_mcp_config(
@@ -113,6 +118,7 @@ def build_mcp_config(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_REMOTE_PORT,
     ida_home: str | None = None,
+    policy: ToolPolicy = ToolPolicy(),
 ) -> dict[str, Any]:
     """Build a stand-alone ``mcpServers`` entry for the current installation.
 
@@ -133,7 +139,9 @@ def build_mcp_config(
       own shell environment.
     """
     if transport == "stdio":
-        return _build_stdio_config(env, unsafe=unsafe, ida_home=ida_home)
+        config = _build_stdio_config(env, unsafe=unsafe, ida_home=ida_home)
+        config["args"].extend(policy.argv())
+        return config
     return _build_http_config(transport=transport, host=host, port=port)
 
 
@@ -144,6 +152,7 @@ def print_mcp_config(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_REMOTE_PORT,
     ida_home: str | None = None,
+    policy: ToolPolicy = ToolPolicy(),
 ) -> None:
     """Print a JSON snippet that the user can paste into an MCP client.
 
@@ -167,7 +176,7 @@ def print_mcp_config(
                 file=sys.stderr,
             )
 
-        config = build_mcp_config(env=env, unsafe=unsafe, ida_home=resolved_ida_home)
+        config = build_mcp_config(env=env, unsafe=unsafe, ida_home=resolved_ida_home, policy=policy)
     else:
         if host == "0.0.0.0":
             print(
@@ -179,7 +188,7 @@ def print_mcp_config(
         if unsafe:
             print(
                 "[WARNING] --unsafe over a remote transport exposes mutating "
-                "tools (patching, breakpoints) to anyone who can reach this port. "
+                "tools (patches, type edits) to anyone who can reach this port. "
                 "Prefer a tunnel (SSH, Tailscale, WireGuard) over raw exposure.",
                 file=sys.stderr,
             )
@@ -189,11 +198,14 @@ def print_mcp_config(
             port=port,
             unsafe=unsafe,
         )
+        serve_argv.extend(policy.argv())
         print(
             f"[INFO] Start the proxy with:  ida-pro-mcp-headless {' '.join(serve_argv)}",
             file=sys.stderr,
         )
 
         config = build_mcp_config(transport=transport, host=host, port=port, unsafe=unsafe)
+        if "headers" in config:
+            print("[NOTE] Set IDA_MCP_AUTH_TOKEN on the server and replace the client token placeholder.", file=sys.stderr)
 
     print(json.dumps({"mcpServers": {MCP_SERVER_NAME: config}}, indent=2))

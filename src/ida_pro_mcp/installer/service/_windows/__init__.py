@@ -27,6 +27,7 @@ import subprocess
 import sys
 from typing import Any
 
+from ....policy import ToolPolicy
 from ....runtime_args import HTTPTransport
 from ....spawner.locator import IDA_HOME_ENV_VAR, locate_idat_in_home
 from ...config import _IDA_HOME_PLACEHOLDER, _resolve_ida_home
@@ -69,6 +70,7 @@ def install(
     port: int,
     unsafe: bool,
     ida_home: str | None,
+    policy: ToolPolicy = ToolPolicy(),
 ) -> dict[str, Any]:
     """Render the config + XML, then replace, start, and verify the task."""
     service_dir = _service_dir()
@@ -83,6 +85,7 @@ def install(
         host=host,
         port=port,
         unsafe=unsafe,
+        policy=policy,
     )
     spec.write(_config_path())
     runner_arguments = subprocess.list2cmdline(

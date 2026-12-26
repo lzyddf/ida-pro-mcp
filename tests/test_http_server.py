@@ -316,3 +316,22 @@ class TestForegroundLoop:
         serve_thread.join(timeout=3)
         assert not serve_thread.is_alive()
         assert server.bound_port is None
+
+
+def test_request_stop_from_handler_returns_without_deadlock():
+    registry = RPCRegistry()
+    server = Server(registry=registry)
+
+    def request_stop() -> bool:
+        server.request_stop()
+        return True
+
+    registry.register(request_stop)
+    server.bind()
+    client = IDARpcClient(host=server.host, port=server.bound_port, timeout=2)
+    thread = threading.Thread(target=server.serve_in_current_thread, daemon=True)
+    thread.start()
+    assert client.call("request_stop", {}) is True
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert server.bound_port is None

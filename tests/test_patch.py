@@ -196,3 +196,10 @@ def test_patch_reanalyzes_the_instruction_when_only_its_operand_changes(db, monk
 
     assert marked == [(_START, 6), (_START, 6)]
     assert waited == [(_START, _START + 4), (_START, _START + 4)]
+
+
+def test_patch_reports_committed_bytes_if_refresh_fails(db, monkeypatch):
+    monkeypatch.setattr(patches, "_refresh_analysis", lambda _: False)
+    with pytest.raises(IDAError, match="Patch applied, but instruction reanalysis failed"):
+        rpc_registry.dispatch("patch_bytes", {"address": "0x1000", "hex_bytes": "aa"})
+    assert db.get_db_byte(_START) == 0xAA

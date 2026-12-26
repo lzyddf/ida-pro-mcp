@@ -4,6 +4,8 @@
 
 ## 在 IDA 主机启动代理
 
+非回环地址要求在服务端环境中设置 `IDA_MCP_AUTH_TOKEN`。客户端通过 `Authorization: Bearer <令牌>` 请求头传递同一个值。回环地址配置此环境变量后也会要求认证。两种 HTTP 传输都支持该机制。
+
 ```sh
 ida-pro-mcp-headless serve --transport streamable-http --host 0.0.0.0 --port 13337
 
@@ -21,13 +23,14 @@ ida-pro-mcp-headless serve --transport streamable-http --host 192.168.1.50 --por
 ida-pro-mcp-headless config --transport streamable-http --host 192.168.1.50 --port 13337
 ```
 
-输出为 URL 形式，而不是 `command` / `args` / `env`：
+生成的配置包含令牌占位符。用客户端的密钥配置填写实际值。
 
 ```json
 {
   "mcpServers": {
     "ida-pro-mcp-headless": {
       "url": "http://192.168.1.50:13337/mcp",
+      "headers": {"Authorization": "Bearer REPLACE_WITH_IDA_MCP_AUTH_TOKEN"},
       "timeout": 1800,
       "disabled": false
     }
@@ -39,7 +42,7 @@ ida-pro-mcp-headless config --transport streamable-http --host 192.168.1.50 --po
 
 ## 安全注意事项
 
-- **HTTP 监听器没有内置身份认证。** 任何能够访问 `host:port` 的设备都可以驱动 IDA；若代理以 `--unsafe` 启动，还能执行补丁、类型修改等操作。只应在可信网络中使用，或放在 SSH 端口转发、Tailscale、WireGuard 等安全隧道之后。
+- Bearer 令牌用于身份认证。跨主机时用 HTTPS 反向代理、SSH 端口转发或受保护的网络传输令牌和分析内容。
 - 默认 `127.0.0.1` 仅监听本机。`0.0.0.0` 会监听所有网卡，而且它本身不是远程客户端可连接的目标地址；生成配置后必须替换为客户端实际可访问的 IP 或主机名。
 - `13337` 只是第一层 HTTP 传输的默认端口，可以更换。代理与 IDA 之间仍为每个 IDA 分配独立的本机临时端口。
 - 不要在不可信网络上启用 `--unsafe`，也不要把监听端口直接暴露到公网。

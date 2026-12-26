@@ -3,13 +3,12 @@ from __future__ import annotations
 
 import logging
 
-import ida_bytes
 import ida_typeinf
 
 from ..errors import IDAError, IDAErrorKind, ensure_ok
 from ..format import format_ea, format_hex, format_padded_hex, parse_ea
 from ..ida_sync import idaread
-from ..memory import native_pointer_size, read_fixed_int, read_pointer
+from ..memory import native_pointer_size, read_exact, read_fixed_int, read_pointer
 from ..models import (
     Page,
     StructureAtAddress,
@@ -25,7 +24,8 @@ from ..params import (
     StructureNameParam,
 )
 from ..registry import jsonrpc
-from ._helpers import paginate, substring_filter
+from ._helpers import indexed_page
+from .listings import type_by_ordinal, type_index
 
 logger = logging.getLogger(__name__)
 
@@ -62,18 +62,15 @@ def list_structures(
     filter: FilterParam = "",
 ) -> Page[StructureDefinition]:
     """List defined structures (paginated, optionally filtered by name)"""
-    out: list[StructureDefinition] = []
-    for ordinal in range(1, ida_typeinf.get_ordinal_limit()):
-        tif = ida_typeinf.tinfo_t()
-        if not tif.get_numbered_type(None, ordinal) or not tif.is_udt():
-            continue
-        name = tif.get_type_name() or f"<Anonymous Type #{ordinal}>"
-        out.append(StructureDefinition(
-            name=name,
-            size=format_ea(tif.get_size()),
-            members=_udt_members(tif),
-        ))
-    return paginate(substring_filter(out, filter, "name"), offset, count)
+    needle = filter.casefold()
+    rows = [(ordinal, name) for ordinal, name, udt in type_index() if udt and needle in name.casefold()]
+
+    def render(index: int) -> StructureDefinition:
+        ordinal, name = rows[index]
+        tif = type_by_ordinal(ordinal)
+        return StructureDefinition(name=name, size=format_hex(tif.get_size()), members=_udt_members(tif))
+
+    return indexed_page(len(rows), offset, count, render)
 
 
 @jsonrpc
@@ -101,7 +98,7 @@ def _read_member_value(member_addr: int, member_type: ida_typeinf.tinfo_t, membe
             return f"{format_padded_hex(value, member_size)} ({value})"
 
         chunk_size = min(member_size, _DUMP_BYTES_LIMIT) if member_size > 0 else _DUMP_BYTES_LIMIT
-        chunk = ida_bytes.get_bytes(member_addr, chunk_size) or b""
+        chunk = read_exact(member_addr, chunk_size)
         formatted = " ".join(f"{b:02X}" for b in chunk)
         return f"[{formatted}{'...' if member_size > _DUMP_BYTES_LIMIT else ''}]"
     except Exception as e:

@@ -17,6 +17,7 @@ import sys
 from typing import Any
 
 from ...plugin.constants import DEFAULT_HOST, DEFAULT_REMOTE_PORT
+from ...policy import ToolPolicy
 from ...runtime_args import HTTP_TRANSPORTS, HTTPTransport
 
 
@@ -60,6 +61,7 @@ def install_service(
     port: int = DEFAULT_REMOTE_PORT,
     unsafe: bool = False,
     ida_home: str | None = None,
+    policy: ToolPolicy = ToolPolicy(),
 ) -> dict[str, Any]:
     """Register and start a per-user service that runs the proxy.
 
@@ -85,6 +87,7 @@ def install_service(
         port=port,
         unsafe=unsafe,
         ida_home=ida_home,
+        policy=policy,
     )
 
 

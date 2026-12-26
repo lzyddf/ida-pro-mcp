@@ -9,17 +9,15 @@ The shape is deliberately minimal:
   :class:`OpenResult`; failure tears down the half-spawned process and surfaces
   the IDA log tail to the caller.
 
-We do *not* maintain a long-lived child table here -- the sidecar registry
-already knows which PIDs are alive, and ``close_file`` finds the target
-through that registry. Keeping this module stateless makes it trivial to
-test (no fixtures to reset) and lets the proxy come and go without
-orphaning state.
+Sessions are discoverable after a proxy restart. The local process handles
+let us reap owned workers even when another proxy releases the final lease.
 """
 from __future__ import annotations
 
 import contextlib
 import logging
 import os
+import secrets
 import shlex
 import signal
 import subprocess
@@ -32,7 +30,8 @@ from pathlib import Path
 from ..plugin import session
 from ..plugin.session import SessionInfo
 from . import kill_switch
-from .idb_artifacts import delete_idb_artifacts
+from .coordination import Leases, check_input, session_lock
+from .idb_artifacts import artifacts, check_database_lock, database_base, fresh_import, recover_import
 from .locator import locate_idat
 from .process_env import build_spawn_env, hard_kill_signal, spawn_cwd_for
 
@@ -102,21 +101,11 @@ class OpenResult:
     session: SessionInfo
     log_file: str
     reused: bool
+    recovery_backup: str | None = None
 
 
 class Spawner:
-    """Launches headless ``idat`` and waits for the new session sidecar.
-
-    Authoritative session state lives in the on-disk sidecar (the registry
-    in :mod:`.plugin.session`); the spawner deliberately avoids holding a
-    parallel "current session" model that could drift out of sync. The
-    instance does keep a small amount of *bookkeeping* state -- ``Popen``
-    handles for processes we spawned (so they can be reaped cleanly) and
-    a per-session-id lock dict (so concurrent ``open`` calls for the same
-    binary serialise instead of double-spawning) -- but neither is
-    consulted to answer "is this session alive?": that question is
-    delegated to the sidecar's PID-liveness GC.
-    """
+    """Serialize database lifecycle changes across processes and track client leases."""
 
     DEFAULT_STARTUP_TIMEOUT_S = 600.0
     DEFAULT_CLOSE_TIMEOUT_S = 30.0
@@ -126,6 +115,8 @@ class Spawner:
         self,
         *,
         startup_timeout: float = DEFAULT_STARTUP_TIMEOUT_S,
+        administrative: bool = False,
+        idle_timeout: float = 0,
     ) -> None:
         self._startup_timeout = startup_timeout
         # Keep ``Popen`` handles alive until the corresponding ``close``;
@@ -134,15 +125,10 @@ class Spawner:
         # child via init when the proxy exits. Sidecars remain the
         # source of truth -- this dict is just bookkeeping.
         self._handles: dict[int, subprocess.Popen[bytes]] = {}
-        # Per-session-id locks serialise concurrent ``open`` calls for
-        # the same binary so a slow auto-analysis on the first call
-        # cannot race a second call that finds ``existing is None`` and
-        # double-spawns IDA. ``_locks_lock`` only guards the dict; the
-        # per-id lock is held across the actual spawn and is dropped
-        # once the sidecar is published (or the spawn fails). Different
-        # binaries spawn in parallel as before.
-        self._locks_lock = threading.Lock()
-        self._spawn_locks: dict[str, threading.Lock] = {}
+        self._leases = Leases()
+        self.allowed_methods: frozenset[str] | None = None
+        self._administrative = administrative
+        self.idle_timeout = idle_timeout
 
     # --- public surface ------------------------------------------------------
 
@@ -158,24 +144,24 @@ class Spawner:
         Re-uses an already-running session whose id matches *path* (which
         happens when ``open_file`` is called twice in a row, or two
         agents target the same binary concurrently). When ``fresh=True``
-        the existing IDB artifacts are deleted first so IDA reanalyses
-        from scratch -- but we still refuse to fight a live session,
-        returning an error instead of killing it.
+        the previous database is staged until the new IDA signals readiness.
 
         Concurrent calls for the *same* binary are serialised by a
         per-session-id lock: the second caller waits for the first to
         publish its sidecar (or fail), then takes the reuse path. This
         closes the otherwise unavoidable check-then-spawn TOCTOU window.
         """
+        self._reap_finished()
         timeout_s = timeout if timeout is not None else self._startup_timeout
         deadline = time.monotonic() + timeout_s
         binary = session.normalize_input_file(path)
         if not binary.is_file():
             raise FileNotFoundError(f"Input file not found: {binary}")
 
-        session_id = session.derive_session_id(str(binary))
+        base = database_base(binary)
+        session_id = session.session_id_for_path(binary)
 
-        with self._spawn_lock(session_id):
+        with session_lock(session_id, timeout_s):
             existing = session.get(session_id)
             if existing is not None:
                 if fresh:
@@ -183,19 +169,21 @@ class Spawner:
                         f"Session {session_id} is already running (PID {existing.pid}); "
                         "close it before requesting a fresh analysis."
                     )
+                check_input(binary, session_id)
+                self._leases.acquire(existing)
                 return OpenResult(
                     session=existing,
                     log_file=str(_ida_log_path(session_id)),
                     reused=True,
                 )
 
-            if fresh:
-                removed = delete_idb_artifacts(binary)
-                if removed:
-                    logger.info("removed %d stale IDB artefact(s) for %s", len(removed), binary)
-
+            if not fresh and artifacts(base):
+                check_input(binary, session_id)
+            check_database_lock(binary)
             idat_path = locate_idat()
             bootstrap = _bootstrap_script()
+            if not bootstrap.is_file():
+                raise FileNotFoundError(bootstrap)
             ida_log = _ida_log_path(session_id)
             stdio_log = _stdio_log_path(session_id)
 
@@ -211,63 +199,100 @@ class Spawner:
                 str(binary),
             ]
             env = self._spawn_env()
+            env.pop("IDA_MCP_AUTH_TOKEN", None)
+            env["IDA_MCP_RPC_TOKEN"] = secrets.token_urlsafe(32)
+            env["IDA_MCP_IDLE_TIMEOUT"] = str(self.idle_timeout)
+            env["IDA_MCP_FRESH"] = "1" if fresh else "0"
+            if self.allowed_methods is not None:
+                env["IDA_MCP_ALLOWED_METHODS"] = ",".join(sorted(self.allowed_methods))
             cwd = self._spawn_cwd(binary)
 
-            logger.info("spawning idat: %s (cwd=%s)", " ".join(argv), cwd)
-            with stdio_log.open("wb") as stdio:
+            kill_switch.cleanup(session_id)
+            preparation = fresh_import(binary) if fresh else recover_import(binary)
+            with preparation as recovery:
+                logger.info("spawning idat: %s (cwd=%s)", " ".join(argv), cwd)
+                with stdio_log.open("wb") as stdio:
+                    try:
+                        proc = subprocess.Popen(
+                            argv,
+                            stdout=stdio,
+                            stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL,
+                            env=env,
+                            cwd=cwd,
+                            close_fds=True,
+                        )
+                    except OSError as exc:
+                        raise RuntimeError(f"failed to start idat at {idat_path}: {exc}") from exc
+
                 try:
-                    proc = subprocess.Popen(
-                        argv,
-                        stdout=stdio,
-                        stderr=subprocess.STDOUT,
-                        stdin=subprocess.DEVNULL,
-                        env=env,
-                        cwd=cwd,
-                        close_fds=True,
+                    info = self._await_sidecar(
+                        session_id,
+                        proc,
+                        deadline,
+                        timeout_s,
+                        stdio_log,
+                        ida_log,
                     )
-                except OSError as exc:
-                    raise RuntimeError(f"failed to start idat at {idat_path}: {exc}") from exc
-
-            try:
-                info = self._await_sidecar(
-                    session_id,
-                    proc,
-                    deadline,
-                    timeout_s,
-                    stdio_log,
-                    ida_log,
-                )
-            except BaseException:
-                # ``_await_sidecar`` already kills the process on timeout;
-                # the early-exit path leaves it terminated but unwaited.
-                # Reap unconditionally so the Popen handle never lingers
-                # (CPython warns at GC otherwise) and the OS releases pid
-                # resources promptly.
-                self._best_effort_reap(proc)
-                raise
+                    check_input(binary, session_id, remember=True)
+                    self._leases.acquire(info)
+                except BaseException:
+                    # Stop the worker before restoring a staged database.
+                    self._best_effort_reap(proc)
+                    raise
             self._handles[info.pid] = proc
-            return OpenResult(session=info, log_file=str(ida_log), reused=False)
+            # A different proxy can release the final lease and close our child.
+            threading.Thread(target=proc.wait, name=f"idat-reap-{info.pid}", daemon=True).start()
+            return OpenResult(
+                session=info, log_file=str(ida_log), reused=False,
+                recovery_backup=str(recovery) if recovery else None,
+            )
 
-    def close(self, session_id: str, *, timeout: float = DEFAULT_CLOSE_TIMEOUT_S) -> bool:
-        """Ask the headless IDA for *session_id* to shut down gracefully.
+    def renew(self, info: SessionInfo) -> None:
+        self._leases.renew(info)
 
-        Returns ``True`` when the sidecar disappears within *timeout*,
-        ``False`` when we had to escalate to ``SIGKILL``.
-        """
-        info = session.get(session_id)
-        if info is None:
-            raise FileNotFoundError(f"No live session named {session_id!r}")
+    def close(self, session_id: str, *, timeout: float = DEFAULT_CLOSE_TIMEOUT_S) -> bool | None:
+        """Release this caller. Return None while another live lease owns the worker."""
+        with session_lock(session_id, timeout):
+            info = session.get(session_id)
+            if info is None:
+                self._reap_finished()
+                raise FileNotFoundError(f"No live session named {session_id!r}")
+            if not self._leases.release(info, administrative=self._administrative):
+                return None
+            return self._shutdown(info, timeout)
 
+    def disconnect(self) -> None:
+        """Release leases owned by one disconnected MCP transport."""
+        for info in session.list_all():
+            if not self._leases.owns(info):
+                continue
+            try:
+                with session_lock(info.session_id):
+                    if session.get(info.session_id) != info or not self._leases.owns(info):
+                        continue
+                    if self._leases.release(info):
+                        self._shutdown(info, self.DEFAULT_CLOSE_TIMEOUT_S)
+            except (RuntimeError, OSError):
+                logger.exception("Failed to release session %s", info.session_id)
+
+    def _reap_finished(self) -> None:
+        for pid, proc in list(self._handles.items()):
+            if proc.poll() is not None:
+                self._handles.pop(pid, None)
+
+    def _shutdown(self, info: SessionInfo, timeout: float) -> bool:
+        session_id = info.session_id
         # The graceful path differs by platform:
         #
         # * POSIX: ``SIGTERM`` is delivered to the bootstrap's signal
-        #   handler, which sets the shutdown event and lets ``main()``
+        #   handler, which sets a stop flag and lets ``main()``
         #   tear everything down cleanly. The kill-switch file is also
         #   touched as a defence-in-depth backup.
         # * Windows: there is no real ``SIGTERM`` -- ``os.kill(pid, 15)``
         #   maps straight to ``TerminateProcess(handle, 15)`` (immediate
         #   hard kill), which is the *opposite* of graceful. The
-        #   bootstrap polls the kill-switch file once a second; that's
+        #   bootstrap polls the kill-switch file between requests; that's
         #   the only graceful channel we have, so on Windows the file
         #   *is* the request and we skip ``os.kill`` entirely.
         kill_switch.request_shutdown(session_id)
@@ -294,23 +319,6 @@ class Spawner:
         return False
 
     # --- internals -----------------------------------------------------------
-
-    def _spawn_lock(self, session_id: str) -> threading.Lock:
-        """Return the per-session-id lock, creating it on first use.
-
-        We never evict entries here: at steady state the dict holds one
-        :class:`threading.Lock` per binary the agent ever asked us to
-        open, which is bounded by the workflow and dwarfed by IDA's own
-        memory footprint. Eviction would have to coordinate with
-        threads currently waiting on the lock, which is more complexity
-        than the savings justify.
-        """
-        with self._locks_lock:
-            lock = self._spawn_locks.get(session_id)
-            if lock is None:
-                lock = threading.Lock()
-                self._spawn_locks[session_id] = lock
-            return lock
 
     @staticmethod
     def _best_effort_reap(proc: subprocess.Popen[bytes]) -> None:
@@ -369,6 +377,8 @@ class Spawner:
         while time.monotonic() < deadline:
             info = session.get(session_id)
             if info is not None:
+                if info.pid != proc.pid:
+                    raise RuntimeError("Another IDA instance published the same session during startup")
                 return info
             if proc.poll() is not None:
                 tail = _tail(ida_log) + _tail(stdio_log)

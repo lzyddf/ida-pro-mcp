@@ -106,7 +106,7 @@ def close_sessions(
     matters here, because the sidecar registry -- not the spawner -- is the
     source of truth for "is this session alive?".
     """
-    spawner = spawner or Spawner()
+    spawner = spawner or Spawner(administrative=True)
     close_kwargs = {} if timeout is None else {"timeout": timeout}
 
     outcomes: list[CloseOutcome] = []

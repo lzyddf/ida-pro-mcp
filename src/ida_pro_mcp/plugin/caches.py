@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from functools import lru_cache
 
 logger = logging.getLogger(__name__)
 
@@ -33,3 +34,10 @@ def invalidate_all() -> None:
             func()
         except Exception:
             logger.exception("cache invalidator %s raised", func)
+
+
+def cached_rows(loader):
+    """Cache one immutable-by-convention listing per IDB until its next change."""
+    cached = lru_cache(maxsize=1)(loader)
+    register_invalidator(cached.cache_clear)
+    return cached

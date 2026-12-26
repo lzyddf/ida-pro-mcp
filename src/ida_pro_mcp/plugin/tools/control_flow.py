@@ -16,8 +16,12 @@ from ..registry import jsonrpc
 def get_function_cfg(function: FunctionTargetParam) -> FunctionCFG:
     """Get a function's basic blocks and their predecessor and successor block IDs."""
     func = get_func_or_raise(function)
+    return FunctionCFG(function=get_function(func.start_ea), blocks=basic_blocks(func))
+
+
+def basic_blocks(func) -> list[BasicBlock]:
     graph = ida_gdl.FlowChart(func, flags=ida_gdl.FC_NOEXT)
-    blocks = [
+    return [
         BasicBlock(
             id=block.id,
             start=format_ea(block.start_ea),
@@ -27,4 +31,3 @@ def get_function_cfg(function: FunctionTargetParam) -> FunctionCFG:
         )
         for block in graph
     ]
-    return FunctionCFG(function=get_function(func.start_ea), blocks=blocks)

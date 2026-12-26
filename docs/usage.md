@@ -7,8 +7,10 @@
 代理会按需启动无界面的 `idat -A`，因此大模型能够端到端管理 IDA 生命周期：
 
 - `open_file(path)` 启动 `idat -A`，等待自动分析完成，并返回会话信息和 IDA 日志路径。如果同一个二进制文件已有活动会话，则直接复用。代理只通过 `IDA_PRO_HOME` 定位 `idat`，不提供逐次指定可执行文件或超时的工具参数。
-- `close_file(session=None)` 先请求无界面 IDA 正常退出，必要时再强制终止。只有一个会话时可以省略 `session`；存在多个会话时必须指定目标会话。
-- `reanalyse_file(path)` 会永久删除现有 IDA 数据库文件，然后重新分析。由于它可能破坏人工分析结果，只有代理以 `--unsafe` 启动时才会暴露该工具。
+- `close_file(session=None)` 释放当前客户端的租约。还有其他租约时返回 `released=true, closed=false`。最后一个租约释放后请求 IDA 正常退出，若需强制关闭则返回 `graceful=false`。
+- `server_health()` 返回 IDA 版本、PID、数据库路径、处理器、自动分析和 Hex-Rays 状态。`save_database()` 显式保存当前 IDB 并返回路径，需要 `--unsafe`。
+- `reanalyse_file(path)` 只接受原始二进制文件，需要 `--unsafe`。启动前检查 IDA 环境和数据库锁，暂存该输入的旧数据库。启动失败时恢复原件，成功保存新库后移除暂存的旧库。重分析成功会替换旧库中的人工修改。
+- 异常退出后重新打开文件，遇到未锁定的 `.id0` 时先保留组件副本。已有打包数据库时用上次保存的版本打开，否则交给 IDA 恢复。`recovery_backup` 指向保留的文件目录，便于核查未保存的改动。
 
 <a id="multiple-sessions"></a>
 
@@ -19,9 +21,11 @@
 相关路由规则：
 
 - `list_ida_sessions()` 返回所有活动 IDA，包括 `session_id`、`port`、`idb_path`、`input_file`、`pid` 和 `created_at`。
-- 其他工具都会获得可选的 `session` 参数。仅有一个会话时可以省略；有多个会话时，应传入 `list_ida_sessions()` 返回的 `session_id`。若目标不明确，代理会返回清晰的“会话有歧义”错误。
+- 单库分析工具接受可选的 `session` 参数。仅有一个会话时可以省略；有多个会话时，应传入 `list_ida_sessions()` 返回的 `session_id`。若目标不明确，代理会返回清晰的“会话有歧义”错误。
 
-`session_id` 根据**输入文件路径**生成，因此重复打开同一个二进制文件会稳定地复用同一个 ID。进程已经消失的过期会话文件会被自动过滤和清理。
+`session_id` 根据**输入文件路径**生成，因此重复打开同一个二进制文件会稳定地复用同一个 ID。输入文件的大小、修改时间或文件身份发生变化时，代理会提示重新分析。不同会话的请求可以并行执行，同一会话的 IDA 操作按顺序执行。
+
+同一客户端重复打开同一文件复用一个租约。独立的代理和 HTTP 客户端各自持有租约。MCP 连接正常结束时会释放该连接取得的租约。`serve --idle-timeout 900` 对该代理新启动的 Worker 开启 900 秒空闲回收，默认值 `0` 表示关闭自动回收。命令行 `session close` 是管理操作，会关闭指定会话及所有租约。
 
 ## 从命令行关闭会话
 
@@ -77,6 +81,55 @@ ida-pro-mcp-headless session close --all --force
 
 完整工具实现位于 `src/ida_pro_mcp/plugin/tools/`。MCP 客户端也会在运行时通过 `tools/list` 自动枚举当前实际开放的工具。
 
+## 权限与工具发现
+
+`serve`、`config` 和 `service install` 支持以下选项。各选项取交集，`--unsafe` 开放高风险工具。新建 IDA 进程采用启动时的权限上限，变更配置后需重新打开会话才能扩大权限。
+
+| 选项 | 效果 |
+| --- | --- |
+| `--read-only` | 只查询已有会话，禁止编辑、打开、关闭和保存。 |
+| `--groups read,lifecycle,patch` | 选择权限组。可用组为 `read`、`annotate`、`types`、`patch`、`lifecycle`、`destructive`。启用补丁还需 `--unsafe`。 |
+| `--profile analysis` | 只读分析和文件打开、关闭。 |
+| `--profile editing` | 包含允许的编辑工具，排除整库重分析。 |
+| `--profile full` | 默认展示全部获准工具。 |
+| `--profile minimal` | 先展示核心工具。用 `list_tool_groups()` 查询分类，`load_tool_group(group="functions")` 在当前客户端加载对应分类。 |
+
+代理默认将超出 48,000 字符的结果分段。可用 `serve --output-limit 12000` 调整。收到 `truncated=true` 时，使用 `read_output(output_id, offset=next_offset)` 续读，在同一客户端按顺序拼接 `content`。格式 `json` 需要拼接完成后再解析。缓存有效期 10 分钟，最多保留 3,200 万字符，超出容量时优先淘汰最早的结果。
+
+<a id="analysis-tools"></a>
+
+## 综合分析与跨库比较
+
+| 工具 | 用法 |
+| --- | --- |
+| `survey_binary(limit=20)` | 查看文件格式、处理器、位数、字节序、段、导入、入口与函数统计。 |
+| `list_exports(offset=0, count=100, filter="")` | 枚举 IDA 入口，包含可用的导出序号和转发名称。 |
+| `lookup_functions(queries)` | 批量解析名称和地址，按请求顺序分别返回函数或错误。 |
+| `analyze_function(function, include=None)` | 可选 `prototype`、`pseudocode`、`callers`、`callees`、`strings`、`constants`、`basic_blocks`。反编译不可用时保留其他结果。 |
+| `get_function_strings(function)`、`get_function_constants(function)` | 查询直接引用的字符串或指令中的立即数。 |
+| `analyze_component(functions)` | 查看一组函数之间的调用边及共享全局变量。 |
+| `get_call_graph(function, direction="callees", max_depth=2, max_nodes=100)` | 按 `callers`、`callees` 或 `both` 遍历，边从调用者指向被调用者。 |
+| `decompile_function_text`、`decompile_function` | 接受行偏移 `offset` 和行数 `count`，默认从第一行返回到末尾。 |
+
+每个 IDA 进程按需建立自己的内存 SQLite 索引，数据库写入后自动失效。首次构建会扫描函数。`get_index_status()` 可查询是否就绪，`index_functions(rebuild=True)` 可手工刷新。
+
+```python
+query_functions(name_contains="parse", min_size=100, has_strings=True,
+                sort_by="size", descending=True, count=20)
+query_functions(calls_all=["open", "close"], string_contains="config")
+query_functions(global_name="counter", access="write")
+compare_binaries(left_session="old", right_session="new")
+compare_functions(left_session="old", left_function="main",
+                  right_session="new", right_function="main")
+find_similar_functions(source_session="old", function="main",
+                       target_session="new", limit=10, threshold=0.5)
+compare_types(left_session="old", right_session="new", name_contains="Header")
+```
+
+使用 `open_file` 返回的会话 ID 替换示例中的 `old` 和 `new`。函数查询支持大小、字符串、多个被调符号和全局变量访问类型组合筛选。`compare_binaries` 优先匹配唯一符号名，再匹配唯一的指令字节摘要。编译布局或重定位变化也可能改变摘要。
+
+`get_function_profile` 展示评分所用的特征。相似度采用加权多重集交并比，指令形态、控制流度数、字符串、常量和被调符号的权重依次为 5、3、2、1、1。两边均缺失的特征不计分。分数用于候选排序，精确字节比对结果见 `identical_bytes`。
+
 ## 交叉引用、字节搜索和控制流
 
 | 只读工具 | 用法 |
@@ -97,4 +150,4 @@ ida-pro-mcp-headless session close --all --force
 | `revert_patches(address, size)` | 撤销指定范围内的补丁，恢复到 IDA 首次记录的原字节，返回恢复的字节数。未打补丁的字节不受影响。 |
 | `reanalyse_range(start_address, end_address, rebuild_code=False)` | 用 IDA 重新分析指定的左闭右开范围，需要 `--unsafe`。`rebuild_code=True` 会先取消原代码项的定义，再按当前字节重新建项。重建范围须与旧条目对齐且能容纳新指令，范围内的已定义项须是函数入口之外的指令。 |
 
-写入范围须由已初始化的 8 位字节组成。写入和撤销后会刷新受影响的现有指令分析，并在下一次反编译时清除旧的伪代码缓存。汇编写入的长度由编码决定。若编码改变了指令长度，IDA 仍可能沿用旧的指令边界。
+写入范围须由已初始化的 8 位字节组成。写入和撤销后会刷新受影响的现有指令分析，并在下一次反编译时清除旧的伪代码缓存。汇编写入的长度由编码决定。若编码改变了指令长度，可用 `reanalyse_range(..., rebuild_code=True)` 重建。该模式需要 IDA 支持撤销点，完成后会核对每条指令的边界，失败时尝试撤销。

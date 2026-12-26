@@ -17,7 +17,7 @@ README 之外的完整安装信息：组件协作方式、各平台安装方法�
                                 MCP 工具调用在此转发。
 ```
 
-代理（`ida-pro-mcp-headless` 命令）运行在普通 Python 环境中。大模型调用 `open_file(path)` 时，代理启动无界面 `idat -A`；IDA 内的引导脚本等分析完成后在临时端口起 JSON-RPC 服务，并把会话信息写入 `~/.ida-pro-mcp-headless/sessions/`，代理据此转发后续工具调用。`close_file(session)` 先请求正常退出，超时再强制终止。全程无需安装 IDA 图形界面插件。
+代理（`ida-pro-mcp-headless` 命令）运行在普通 Python 环境中。大模型调用 `open_file(path)` 时，代理启动无界面 `idat -A`；IDA 内的引导脚本等分析完成后在临时端口起 JSON-RPC 服务，并把会话信息写入 `~/.ida-pro-mcp-headless/sessions/`，代理据此转发后续工具调用。`close_file(session)` 释放调用端租约，最后一个使用者离开时请求正常退出。全程无需安装 IDA 图形界面插件。
 
 ## 1. 安装代理
 

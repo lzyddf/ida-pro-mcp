@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
+import ida_ida
+import ida_loader
 import ida_nalt
 import idaapi
 
@@ -34,7 +36,15 @@ def _hex_hash(getter: Callable[[], bytes | None]) -> str:
 @idaread
 def get_metadata() -> Metadata:
     """Get metadata about the current IDB"""
+    return current_metadata()
+
+
+def current_metadata() -> Metadata:
     return Metadata(
+        processor=ida_ida.inf_get_procname(),
+        bitness=64 if ida_ida.inf_is_64bit() else (32 if ida_ida.inf_is_32bit_exactly() else 16),
+        byte_order="big" if ida_ida.inf_is_be() else "little",
+        file_type=ida_loader.get_file_type_name(),
         path=idaapi.get_input_file_path(),
         module=idaapi.get_root_filename(),
         base=format_ea(idaapi.get_imagebase()),

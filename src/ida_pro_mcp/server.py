@@ -16,7 +16,10 @@ from __future__ import annotations
 from mcp.server.fastmcp import FastMCP
 
 from ._tool_bridge import Backend, register_local_tools, register_remote_tools
+from .execution import Dispatcher, transport_lifespan
+from .output import AnalysisMCP
 from .plugin.constants import DEFAULT_HOST, DEFAULT_REMOTE_PORT, MCP_SERVER_NAME
+from .policy import ToolPolicy
 from .session_registry import SessionRegistry
 from .spawner import Spawner
 
@@ -28,6 +31,9 @@ def build_mcp_server(
     spawner: Spawner | None = None,
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_REMOTE_PORT,
+    output_limit: int = 48_000,
+    policy: ToolPolicy = ToolPolicy(),
+    token: str | None = None,
 ) -> FastMCP:
     """Build a fully-configured FastMCP server bound to *registry*.
 
@@ -42,13 +48,30 @@ def build_mcp_server(
     """
     # ``log_level="ERROR"`` is required to keep Cline happy:
     # https://github.com/jlowin/fastmcp/issues/81
-    mcp = FastMCP(MCP_SERVER_NAME, log_level="ERROR", host=host, port=port)
-    dispatch = registry.make_dispatch()
+    mcp = AnalysisMCP(
+        MCP_SERVER_NAME, log_level="ERROR", host=host, port=port, output_limit=output_limit,
+        token=token, minimal=policy.profile == "minimal", lifespan=transport_lifespan(spawner),
+    )
+    dispatcher = Dispatcher(registry.list_sessions)
+    send = registry.make_dispatch()
+
+    def dispatch(method, params, session_id):
+        if spawner and session_id and isinstance(spawner, Spawner):
+            info = registry.get_session_info(session_id)
+            if info:
+                spawner.renew(info)
+        return send(method, params, session_id)
     backend = Backend(
         dispatch=dispatch,
         list_sessions=registry.list_sessions,
         spawner=spawner,
     )
-    register_local_tools(mcp, backend=backend, include_unsafe=include_unsafe)
-    register_remote_tools(mcp, dispatch=dispatch, include_unsafe=include_unsafe)
+    register_local_tools(mcp, backend=backend, include_unsafe=include_unsafe, dispatcher=dispatcher, policy=policy)
+    allowed = register_remote_tools(
+        mcp, dispatch=dispatch, include_unsafe=include_unsafe, dispatcher=dispatcher, policy=policy
+    )
+    if spawner is not None:
+        if "read" in policy.selected:
+            allowed.extend(("_rank_functions", "_type_declarations"))
+        spawner.allowed_methods = frozenset(allowed)
     return mcp

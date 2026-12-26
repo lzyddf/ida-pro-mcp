@@ -17,9 +17,8 @@ Design notes:
 * :func:`list_all` filters out *stale* entries (PID gone, JSON malformed)
   so callers don't need their own cleanup loop. Removing the file is
   best-effort -- a future write at the same id will overwrite anyway.
-* The on-disk layout is intentionally trivial JSON. We never embed
-  secrets here; the contents are equivalent to ``ps aux | grep idat``
-  observability.
+* The on-disk layout is intentionally trivial JSON. The private RPC credential
+  stays in this owner-only file and is omitted from public session metadata.
 """
 from __future__ import annotations
 
@@ -32,7 +31,7 @@ import re
 import tempfile
 import time
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ._pid_check import is_pid_alive
@@ -87,7 +86,10 @@ def session_id_for_path(path: str | os.PathLike[str]) -> str:
     Convenience wrapper over :func:`normalize_input_file` +
     :func:`derive_session_id` for callers that only hold a raw path.
     """
-    return derive_session_id(str(normalize_input_file(path)))
+    binary = normalize_input_file(path)
+    if binary.suffix.lower() in (".i64", ".idb") and binary.with_suffix("").is_file():
+        binary = binary.with_suffix("")
+    return derive_session_id(str(binary))
 
 
 def derive_session_id(input_file: str | os.PathLike[str]) -> str:
@@ -126,13 +128,22 @@ class SessionInfo:
     created_at: float   # seconds since epoch (UTC); float, not ISO, to keep
                         # round-tripping cheap and dependency-free
 
+    rpc_token: str | None = field(default=None, repr=False)
+    idle_timeout: float = 0
+
     def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+        public = asdict(self)
+        public.pop("rpc_token")
+        if not self.idle_timeout:
+            public.pop("idle_timeout")
+        return public
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> SessionInfo:
         return cls(
             session_id=str(data["session_id"]),
+            rpc_token=str(data["rpc_token"]) if data.get("rpc_token") else None,
+            idle_timeout=float(data.get("idle_timeout", 0)),
             host=str(data["host"]),
             port=int(data["port"]),  # type: ignore[arg-type]
             pid=int(data["pid"]),  # type: ignore[arg-type]
@@ -143,6 +154,8 @@ class SessionInfo:
 
 
 def _sidecar_path(session_id: str) -> Path:
+    if not session_id or _SLUG_RE.search(session_id) or session_id in {".", ".."}:
+        raise ValueError("Invalid session ID")
     return sessions_dir() / f"{session_id}.json"
 
 
@@ -155,10 +168,10 @@ def write(info: SessionInfo) -> Path:
     cleanup, even if the previous IDA died without removing its sidecar.
     """
     target = _sidecar_path(info.session_id)
-    payload = json.dumps(info.to_dict(), indent=2).encode("utf-8")
+    payload = json.dumps(asdict(info), indent=2).encode("utf-8")
 
     fd, tmp_path = tempfile.mkstemp(
-        prefix=f".{info.session_id}.", suffix=".json", dir=sessions_dir()
+        prefix=f".{info.session_id}.", suffix=".tmp", dir=sessions_dir()
     )
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -226,7 +239,7 @@ def _iter_sidecars() -> Iterator[Path]:
         children = sessions_dir().iterdir()
     except FileNotFoundError:
         return iter(())
-    return (child for child in children if child.is_file() and child.suffix == ".json")
+    return (child for child in children if child.suffix == ".json" and child.is_file())
 
 
 def _load(path: Path) -> SessionInfo | None:
@@ -261,6 +274,8 @@ def make_info(
     idb_path: str,
     input_file: str,
     created_at: float | None = None,
+    rpc_token: str | None = None,
+    idle_timeout: float = 0,
 ) -> SessionInfo:
     """Convenience constructor that fills in ``created_at`` if missing."""
     return SessionInfo(
@@ -271,4 +286,6 @@ def make_info(
         idb_path=idb_path,
         input_file=input_file,
         created_at=time.time() if created_at is None else created_at,
+        rpc_token=rpc_token,
+        idle_timeout=idle_timeout,
     )

@@ -12,6 +12,7 @@ import inspect
 
 import pytest
 
+from ida_pro_mcp.plugin import ranges
 from ida_pro_mcp.plugin.errors import IDAError
 from ida_pro_mcp.plugin.tools import data
 from ida_pro_mcp.plugin.tools.data import _format_raw_bytes
@@ -56,7 +57,8 @@ class TestFormatRawBytes:
 
 
 def test_read_bytes_rejects_unreadable_ranges(monkeypatch):
-    monkeypatch.setattr(data.ida_bytes, "get_bytes", lambda _ea, _size: None, raising=False)
+    monkeypatch.setattr(ranges.ida_idaapi, "BADADDR", 2**64 - 1, raising=False)
+    monkeypatch.setattr(data.ida_bytes, "get_bytes_and_mask", lambda _ea, _size: None, raising=False)
     raw_read_bytes = inspect.unwrap(data.read_bytes)
     with pytest.raises(IDAError, match="Failed to read 4 bytes"):
         raw_read_bytes("0x401000", 4)
@@ -79,3 +81,16 @@ def test_global_without_type_uses_flags_for_named_data(monkeypatch, is_data):
     else:
         with pytest.raises(IDAError, match="Failed to get type information"):
             data._read_typed_global(ea)
+
+
+@pytest.mark.parametrize("raw", [None, (b"abc", b"\x07"), (b"\xff" * 8, b"\xfe")])
+def test_fixed_read_rejects_missing_and_partial_memory(monkeypatch, raw):
+    monkeypatch.setattr(ranges.ida_idaapi, "BADADDR", 2**64 - 1, raising=False)
+
+    def read(ea, size):
+        assert (ea, size) == (0x5000, 8)
+        return raw
+
+    monkeypatch.setattr(data.ida_bytes, "get_bytes_and_mask", read)
+    with pytest.raises(IDAError, match="initialized bytes"):
+        inspect.unwrap(data.read_value)("0x5000", "qword")

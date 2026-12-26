@@ -161,3 +161,17 @@ class TestStaleEntries:
         session.write(first)
         ids = [s.session_id for s in session.list_all()]
         assert ids == ["first-11111111", "second-22222222"]
+
+
+def test_enumeration_during_publication_ignores_staging_file(monkeypatch):
+    original = session.tempfile.mkstemp
+
+    def interleaved(**options):
+        fd, path = original(**options)
+        assert session.list_all() == []
+        assert Path(path).exists()
+        return fd, path
+
+    monkeypatch.setattr(session.tempfile, "mkstemp", interleaved)
+    session.write(_make())
+    assert len(session.list_all()) == 1

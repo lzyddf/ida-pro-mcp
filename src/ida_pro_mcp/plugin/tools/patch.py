@@ -89,7 +89,7 @@ def list_patches(
     """List patched bytes with original and current values and their input file offsets, when available."""
     start = parse_ea(start_address) if start_address is not None else 0
     end = parse_ea(end_address) if end_address is not None else ida_idaapi.BADADDR
-    page = paginate(patches.collect_patches(start, end), offset, count)
+    page = paginate(patches.patch_rows(start, end), offset, count)
     records = [
         PatchedByte(
             address=format_ea(patch.address),

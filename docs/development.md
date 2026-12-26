@@ -35,6 +35,9 @@ uv run pytest tests
 - `plugin/http_server.py`：只监听本机的单线程 JSON-RPC HTTP 服务。单线程是有意设计，因为它运行在 IDA 主线程上，使 `@idaread` / `@idawrite` 能正确配合 `execute_sync`。
 - `plugin/registry.py` 与 `_tool_bridge.py`：具名参数 JSON-RPC 注册表，以及把工具暴露为带可选 `session` 参数的 FastMCP 工具的桥接层。
 - `plugin/ida_sync.py`：把数据库访问调度到 IDA 主线程。
+- `execution.py`、`output.py`、`catalog.py` 负责异步调度、分段结果缓存和工具发现。权限分组见 `policy.py`。
+- `plugin/analysis/` 提供共享分析函数、函数特征提取和 SQLite 查询。组合工具在一次主线程调用中使用这些函数，避免嵌套 RPC 装饰器。
+- `spawner/coordination.py` 与 `spawner/idb_artifacts.py` 管理会话锁、租约、文件变更检测和数据库恢复。
 - `plugin/frames.py`：供栈帧与反汇编工具共享的栈帧辅助函数。
 - `plugin/_pid_check.py`：跨平台检查 PID 是否存活，用于清理过期会话文件。
 - `spawner/locator.py`：集中实现 IDA 安装目录和 `idat` 可执行文件校验；配置生成与运行时启动共享同一逻辑。

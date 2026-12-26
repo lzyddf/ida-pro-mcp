@@ -141,8 +141,8 @@ class SessionRegistry:
 
         with self._lock:
             cached = self._clients.get(session_id)
-            if cached is not None and cached.host == info.host and cached.port == info.port:
+            if cached is not None and cached.host == info.host and cached.port == info.port and cached.rpc_token == info.rpc_token:
                 return cached
-            client = IDARpcClient(host=info.host, port=info.port, timeout=self._timeout)
+            client = IDARpcClient(host=info.host, port=info.port, timeout=self._timeout, rpc_token=info.rpc_token)
             self._clients[session_id] = client
             return client

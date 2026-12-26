@@ -20,8 +20,9 @@ parsing successfully.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
+import math
+import os
 import sys
 
 from .installer import print_mcp_config
@@ -32,6 +33,7 @@ from .installer.service import (
     uninstall_service,
 )
 from .plugin.constants import DEFAULT_HOST, DEFAULT_REMOTE_PORT
+from .policy import PROFILES, ToolPolicy
 from .runtime_args import HTTP_TRANSPORTS, VALID_TRANSPORTS
 from .server import build_mcp_server
 from .session_control import close_sessions, live_session_ids, live_sessions, resolve_targets
@@ -72,7 +74,7 @@ def _timeout_type(raw: str) -> float:
         seconds = float(raw)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"timeout must be a number, got {raw!r}") from exc
-    if seconds < 0:
+    if not math.isfinite(seconds) or seconds < 0:
         raise argparse.ArgumentTypeError(f"timeout must not be negative, got {seconds}")
     return seconds
 
@@ -129,12 +131,15 @@ def _add_transport_flags(
             "proxy<->IDA layer, which always binds ephemeral ports per IDA."
         ),
     )
+    p.add_argument("--read-only", action="store_true", help="Allow only read operations on existing sessions")
+    p.add_argument("--groups", help="Restrict tool groups: read,annotate,types,patch,lifecycle,destructive")
+    p.add_argument("--profile", choices=PROFILES, default="full", help="Tool discovery profile")
     if include_unsafe:
         p.add_argument(
             "--unsafe",
             action="store_true",
             help=(
-                "Enable high-risk tools (debugging, patching, destructive and "
+                "Enable high-risk tools (patching, destructive and "
                 "type-changing operations). Comments and renames remain available "
                 "by default. DANGEROUS over remote transports."
             ),
@@ -161,6 +166,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_transport_flags(p_serve, include_unsafe=True)
+    p_serve.add_argument(
+        "--idle-timeout", type=_timeout_type, default=0,
+        help="Worker idle seconds before close (0 disables)",
+    )
+    p_serve.add_argument("--output-limit", type=int, default=48_000, help="MCP output page size in characters")
 
     # --- config ------------------------------------------------------------
     p_config = sub.add_parser(
@@ -310,7 +320,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 def _cmd_serve(args: argparse.Namespace) -> None:
     """Run the FastMCP proxy with the requested transport."""
     registry = SessionRegistry()
-    spawner = Spawner()
+    spawner = Spawner(idle_timeout=args.idle_timeout) if args.idle_timeout else Spawner()
     # FastMCP derives its transport-security policy in ``__init__`` from the
     # bind host. Pass HTTP settings while constructing the server rather than
     # mutating ``mcp.settings`` afterwards; late mutation makes a 0.0.0.0
@@ -320,13 +330,21 @@ def _cmd_serve(args: argparse.Namespace) -> None:
     mcp = build_mcp_server(
         registry,
         include_unsafe=args.unsafe,
+        policy=args.policy,
+        output_limit=args.output_limit,
+        token=os.environ.get("IDA_MCP_AUTH_TOKEN", "").strip() or None,
         spawner=spawner,
         host=host,
         port=port,
     )
 
-    with contextlib.suppress(KeyboardInterrupt):
+    try:
         mcp.run(transport=args.transport)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    except KeyboardInterrupt:
+        pass
 
 
 def _cmd_config(args: argparse.Namespace) -> None:
@@ -337,6 +355,7 @@ def _cmd_config(args: argparse.Namespace) -> None:
             host=args.host,
             port=args.port,
             ida_home=args.ida_home,
+            **({"policy": args.policy} if args.policy.argv() else {}),
         )
     except IdatNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -415,6 +434,7 @@ def _cmd_service(args: argparse.Namespace) -> None:
                 port=args.port,
                 unsafe=args.unsafe,
                 ida_home=args.ida_home,
+                **({"policy": args.policy} if args.policy.argv() else {}),
             )
         elif action == "uninstall":
             uninstall_service()
@@ -453,7 +473,15 @@ def main(argv: list[str] | None = None) -> None:
     if not argv:
         argv = [_DEFAULT_SUBCOMMAND]
 
-    args = _build_arg_parser().parse_args(argv)
+    parser = _build_arg_parser()
+    args = parser.parse_args(argv)
+    if hasattr(args, "profile"):
+        try:
+            args.policy = ToolPolicy(args.profile, args.read_only, args.groups)
+        except ValueError as error:
+            parser.error(str(error))
+        if getattr(args, "output_limit", 48_000) < 1024:
+            parser.error("--output-limit must be at least 1024")
     handler = _DISPATCH[args.cmd]
     handler(args)
 

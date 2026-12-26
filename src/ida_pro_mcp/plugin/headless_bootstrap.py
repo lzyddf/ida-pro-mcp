@@ -13,15 +13,8 @@ Lifecycle:
 2. Bind the JSON-RPC HTTP server on an ephemeral port.
 3. Install :mod:`plugin.idb_hooks` so cache invalidation flushes whenever
    tools mutate the database.
-4. Write the session sidecar so the proxy can discover and route to us.
-5. Run the JSON-RPC HTTP server's ``serve_forever`` loop on the IDA main
-   thread so ``@idaread`` / ``@idawrite`` handlers short-circuit
-   ``execute_sync`` to a direct call -- there is no Qt loop in ``idat -A``
-   to drain the queue otherwise. Signal handlers (SIGTERM, SIGINT) and a
-   Windows-friendly kill-switch watcher both call :meth:`Server.stop` to
-   wake the loop. The kill-switch path is a sentinel file under
-   ``base_dir() / "kill" / <session_id>``; see
-   :func:`_install_kill_switch_watcher` and :mod:`ida_pro_mcp.spawner`.
+4. Install signal handlers before publishing the ready sidecar.
+5. Serve requests on the main thread and poll the shutdown sentinel between requests.
 6. On wake-up, remove the sidecar, stop the server, and ``ida_pro.qexit``.
 
 Failure modes:
@@ -47,7 +40,6 @@ import logging
 import os
 import signal
 import sys
-import threading
 
 # The spawner sets this so we can ``import ida_pro_mcp`` without relying on
 # IDA's ``site-packages`` knowing about the project. Stripping the
@@ -60,10 +52,11 @@ if _PACKAGE_ROOT and _PACKAGE_ROOT not in sys.path:
 import ida_pro
 import idc
 
-from ida_pro_mcp.plugin import idb_hooks, session
+from ida_pro_mcp.plugin import idb_hooks, rpc_registry, session
 from ida_pro_mcp.plugin.http_server import Server
 from ida_pro_mcp.plugin.tools import load_tools
 from ida_pro_mcp.spawner import kill_switch
+from ida_pro_mcp.spawner.coordination import idle_expired
 
 _log = logging.getLogger("ida_pro_mcp.headless")
 if not _log.handlers:
@@ -87,59 +80,10 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _install_kill_switch_watcher(
-    session_id: str,
-    event: threading.Event,
-    server: Server,
-) -> None:
-    """Spawn a daemon thread that wakes the main loop on kill-switch.
-
-    The thread polls for the kill-switch file (a Windows-friendly
-    alternative to SIGTERM, which on Windows hard-kills rather than
-    delivering a handler-able signal) and, when observed, sets the
-    shutdown event *and* asks the server to exit its ``serve_forever``
-    loop. Calling :meth:`Server.stop` from this thread is safe and is
-    in fact the only way to wake the foreground server in headless
-    mode -- the event by itself doesn't unblock the main thread, which
-    is sitting inside ``serve_forever``.
-
-    Polling at 1Hz keeps the steady-state cost invisible while bounding
-    worst-case shutdown latency. The kill-switch path scheme is shared
-    with :mod:`ida_pro_mcp.spawner.kill_switch` (the writer side) so
-    both ends agree on the on-disk contract without duplicating it.
-    """
-    target = kill_switch.kill_switch_path(session_id)
-    target.parent.mkdir(parents=True, exist_ok=True)
-
-    def _watch() -> None:
-        while not event.is_set():
-            if target.exists():
-                _log.info("kill switch observed; shutting down")
-                event.set()
-                _request_shutdown(server)
-                return
-            event.wait(timeout=1.0)
-
-    threading.Thread(target=_watch, name="mcp-kill-switch", daemon=True).start()
-
-
-def _install_signal_handlers(event: threading.Event, server: Server) -> None:
-    """Wake :data:`event` on SIGTERM/SIGINT and ask *server* to stop.
-
-    Setting the event alone does not unblock the headless main thread,
-    which is sitting inside :meth:`Server.serve_in_current_thread`;
-    handlers must call :meth:`Server.stop` so ``serve_forever`` returns
-    on its next ``select`` poll. Calling ``stop`` from a signal handler
-    is safe because it just calls ``HTTPServer.shutdown`` (a thread-safe
-    flag flip).
-
-    Skipped for signals the platform doesn't support (Windows lacks a
-    usable ``SIGTERM`` handler when the process is killed; we rely on
-    the kill switch in that case).
-    """
+def _install_signal_handlers(server: Server) -> None:
+    """Signals run on the serving thread. Only set a flag from the handler."""
     def _handler(_signum: int, _frame: object) -> None:
-        event.set()
-        _request_shutdown(server)
+        server.request_stop()
 
     for name in ("SIGTERM", "SIGINT", "SIGHUP"):
         sig = getattr(signal, name, None)
@@ -152,26 +96,13 @@ def _install_signal_handlers(event: threading.Event, server: Server) -> None:
             _log.debug("could not install handler for %s", name)
 
 
-def _request_shutdown(server: Server) -> None:
-    """Best-effort :meth:`Server.stop` from a signal / watcher thread.
-
-    Wraps the call in defensive logging so a teardown error in one
-    handler can't escape and crash the daemon thread that called us.
-    Idempotent because :meth:`Server.stop` itself tolerates an already-
-    shut-down server (``self._server`` becomes ``None``).
-    """
-    try:
-        server.stop()
-    except Exception:
-        # Never let teardown wedge the wakeup path; just log and move on.
-        _log.exception("server.stop from shutdown handler raised")
-
-
 def _cleanup(session_id: str, server: Server, sidecar_written: bool) -> None:
     """Idempotent teardown invoked from both ``finally`` and ``atexit``."""
     if sidecar_written:
         try:
-            session.remove(session_id)
+            current = session.get(session_id)
+            if current and current.pid == os.getpid():
+                session.remove(session_id)
         except OSError as exc:
             _log.debug("sidecar removal failed: %s", exc)
     try:
@@ -211,12 +142,12 @@ def _bind_server() -> Server:
     The server is single-threaded by design: ``idat -A`` runs without a
     Qt event loop, so a worker-thread server would deadlock the moment
     any ``@idaread`` / ``@idawrite`` handler trampolined through
-    ``execute_sync`` (the main thread, blocked in ``serve_forever``,
+    ``execute_sync`` (the main thread, serving requests,
     would never service the queued callback). Running the request loop
     on the IDA main thread instead lets ``execute_sync`` short-circuit
     to a direct call and the deadlock disappears.
     """
-    server = Server()
+    server = Server(rpc_token=os.environ.get("IDA_MCP_RPC_TOKEN"))
     try:
         server.bind()
     except OSError as exc:
@@ -246,6 +177,8 @@ def _build_session_info(session_id: str, port: int) -> session.SessionInfo:
     return session.make_info(
         session_id=session_id,
         host="127.0.0.1",
+        rpc_token=os.environ.get("IDA_MCP_RPC_TOKEN"),
+        idle_timeout=float(os.environ.get("IDA_MCP_IDLE_TIMEOUT", 0)),
         port=port,
         pid=os.getpid(),
         idb_path=idb_path,
@@ -259,28 +192,6 @@ def _publish_sidecar(info: session.SessionInfo) -> None:
         session.write(info)
     except OSError as exc:
         raise _BootstrapError(f"failed to write session sidecar: {exc}") from exc
-
-
-def _install_shutdown_hooks(
-    shutdown: threading.Event,
-    server: Server,
-    session_id: str,
-) -> None:
-    """Wire up every wake-up source for the foreground :func:`serve_in_current_thread`.
-
-    Both signal handlers and the kill-switch watcher arrive on *non-main*
-    threads (Windows in particular delivers signals on a dedicated thread).
-    They wake the main loop by calling :meth:`Server.stop` which in turn
-    calls ``HTTPServer.shutdown`` -- ``serve_forever`` notices the request
-    on its next ``select`` poll and returns, letting :func:`main`'s
-    ``finally`` run cleanup.
-
-    ``atexit`` is the safety net for the case where IDA tears the process
-    down through some path we didn't intercept (a Qt-side abort, e.g.).
-    """
-    _install_signal_handlers(shutdown, server)
-    _install_kill_switch_watcher(session_id, shutdown, server)
-    atexit.register(_cleanup, session_id, server, True)
 
 
 def _abort(server: Server | None, message: str) -> None:
@@ -307,6 +218,8 @@ def main(argv: list[str] | None = None) -> None:
     session_id: str = args.session_id
 
     load_tools()
+    if "IDA_MCP_ALLOWED_METHODS" in os.environ:
+        rpc_registry.allowed_methods = frozenset(os.environ["IDA_MCP_ALLOWED_METHODS"].split(","))
     _wait_for_analysis()
 
     try:
@@ -316,26 +229,28 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     idb_hooks.install()
+    _install_signal_handlers(server)
+    sentinel = kill_switch.kill_switch_path(session_id)
 
     try:
+        if os.environ.get("IDA_MCP_FRESH") == "1":
+            import ida_loader
+            if not ida_loader.save_database(None, 0):
+                raise _BootstrapError("Could not save the new database before replacing the previous one")
         info = _build_session_info(session_id, server.bound_port)
         _publish_sidecar(info)
     except _BootstrapError as exc:
         _abort(server, str(exc))
         return
 
-    shutdown = threading.Event()
-    _install_shutdown_hooks(shutdown, server, session_id)
-
+    atexit.register(_cleanup, session_id, server, True)
     _log.info("session %s ready on port %d", session_id, server.bound_port)
     try:
-        # Run the HTTP request loop on the IDA main thread. Each handler
-        # runs inline here, so ``@idaread`` / ``@idawrite`` decorated
-        # tools see ``execute_sync`` short-circuit to a direct call --
-        # no Qt loop, no queue, no deadlock. Returns when ``server.stop``
-        # fires from the watcher / signal-handler side.
-        server.serve_in_current_thread()
+        server.serve_in_current_thread(
+            should_stop=lambda: sentinel.exists() or idle_expired(info, server.last_activity)
+        )
     finally:
+        atexit.unregister(_cleanup)
         kill_switch.cleanup(session_id)
         _cleanup(session_id, server, sidecar_written=True)
         ida_pro.qexit(0)

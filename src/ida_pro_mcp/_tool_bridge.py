@@ -41,11 +41,15 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from ._schema import apply_param_docs, translate_signature
+from .catalog import annotations as tool_annotations
+from .comparison import comparison_tools
+from .execution import Dispatcher
 from .plugin._typing import resolved_signature
 from .plugin.errors import IDARpcTransportError
 from .plugin.jsonrpc import RemoteJSONRPCError
 from .plugin.registry import RPCRegistry, rpc_registry
 from .plugin.session import SessionInfo
+from .policy import ToolPolicy
 from .session_registry import (
     SessionAmbiguousError,
     SessionNotFoundError,
@@ -213,6 +217,8 @@ def _open_result_payload(result: Any) -> dict[str, Any]:
     payload = result.session.to_dict()
     payload["log_file"] = result.log_file
     payload["reused"] = result.reused
+    if getattr(result, "recovery_backup", None):
+        payload["recovery_backup"] = result.recovery_backup
     return payload
 
 
@@ -233,7 +239,7 @@ def build_close_file(backend: Backend) -> Callable[..., dict[str, Any]] | None:
         return None
 
     def close_file(session: str | None = None) -> dict[str, Any]:
-        """Stop the headless IDA identified by *session*.
+        """Release this client's lease. The last client closes the headless IDA.
 
         Omit *session* when exactly one IDA session is running.
         Returns ``graceful=True`` when the IDA exited on its own;
@@ -241,6 +247,8 @@ def build_close_file(backend: Backend) -> Callable[..., dict[str, Any]] | None:
         """
         session_id = _resolve_close_session(backend, session)
         graceful = spawner.close(session_id)
+        if graceful is None:
+            return {"session": session_id, "released": True, "closed": False, "graceful": None}
         return {"session": session_id, "graceful": graceful}
 
     return close_file
@@ -313,7 +321,7 @@ def _selected_methods(
     registry: RPCRegistry, include_unsafe: bool
 ) -> Iterable[tuple[str, Callable[..., Any]]]:
     for name, func in registry.methods.items():
-        if include_unsafe or not registry.is_unsafe(name):
+        if not name.startswith("_") and (include_unsafe or not registry.is_unsafe(name)):
             yield name, func
 
 
@@ -323,6 +331,8 @@ def register_remote_tools(
     dispatch: Dispatch,
     include_unsafe: bool,
     registry: RPCRegistry | None = None,
+    dispatcher: Dispatcher | None = None,
+    policy: ToolPolicy = ToolPolicy(),
 ) -> list[str]:
     """Register every plugin tool on *mcp* as a proxy that forwards via *dispatch*.
 
@@ -341,9 +351,17 @@ def register_remote_tools(
         reg = rpc_registry
     else:
         reg = registry
+    dispatcher = dispatcher or Dispatcher()
     registered: list[str] = []
     for name, func in _selected_methods(reg, include_unsafe):
-        mcp.tool(name=name)(_build_proxy(name, func, dispatch))
+        unsafe = reg.is_unsafe(name)
+        if not policy.allows(name, unsafe=unsafe):
+            continue
+        proxy = _build_proxy(name, func, dispatch)
+        mcp.tool(name=name, annotations=tool_annotations(name, unsafe))(dispatcher.wrap(mcp, proxy, routed=True))
+        catalog = getattr(mcp, "catalog", None)
+        if catalog:
+            catalog.available[func.__module__.split(".")[-1]].append(name)
         registered.append(name)
     logger.info(
         "Registered %d tools (%s unsafe)",
@@ -358,6 +376,8 @@ def register_local_tools(
     *,
     backend: Backend,
     include_unsafe: bool = False,
+    dispatcher: Dispatcher | None = None,
+    policy: ToolPolicy = ToolPolicy(),
 ) -> list[str]:
     """Register the small set of locally-implemented (non-RPC) tools.
 
@@ -366,13 +386,29 @@ def register_local_tools(
     that return ``None`` (e.g. open_file when no spawner is available)
     are skipped entirely so the resulting tool list is never partial.
     """
+    dispatcher = dispatcher or Dispatcher(backend.list_sessions)
     names: list[str] = []
     for spec in LOCAL_TOOL_SPECS:
         if spec.unsafe and not include_unsafe:
             continue
         func = spec.builder(backend)
-        if func is None:
+        if func is None or not policy.allows(func.__name__, unsafe=spec.unsafe):
             continue
-        mcp.tool()(apply_param_docs(func))
+        catalog = getattr(mcp, "catalog", None)
+        if catalog:
+            catalog.available["proxy"].append(func.__name__)
+        routed = func.__name__ in {"check_connection", "close_file"}
+        mcp.tool(annotations=tool_annotations(func.__name__, spec.unsafe))(
+            dispatcher.wrap(mcp, apply_param_docs(func), routed=routed)
+        )
         names.append(func.__name__)
+    if "read" in policy.selected:
+        for func in comparison_tools(backend.dispatch):
+            catalog = getattr(mcp, "catalog", None)
+            if catalog:
+                catalog.available["comparison"].append(func.__name__)
+            mcp.tool(annotations=tool_annotations(func.__name__, False))(
+                dispatcher.wrap(mcp, apply_param_docs(func))
+            )
+            names.append(func.__name__)
     return names

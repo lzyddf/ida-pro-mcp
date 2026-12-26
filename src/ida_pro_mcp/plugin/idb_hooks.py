@@ -38,6 +38,21 @@ def install() -> None:
             invalidate_all()
             return 0
 
+        def byte_patched(self, ea, old_value):
+            invalidate_all()
+
+        def local_types_changed(self, ltc, ordinal, name):
+            invalidate_all()
+
+        def func_added(self, pfn):
+            invalidate_all()
+
+        def deleting_func(self, pfn):
+            invalidate_all()
+
+        def destroyed_items(self, ea1, ea2, will_disable_range):
+            invalidate_all()
+
     hook = _Listener()
     if not hook.hook():
         logger.warning("Failed to install IDB cache-invalidation hooks")

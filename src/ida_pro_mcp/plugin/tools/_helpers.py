@@ -1,7 +1,7 @@
 """Internal helpers shared by ``list_*`` and ``get_*`` tool implementations."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TypeVar
 
 from ..errors import IDAError, IDAErrorKind
@@ -9,6 +9,14 @@ from ..models import Page
 
 T = TypeVar("T")
 M = TypeVar("M", bound=Mapping[str, object])
+
+
+def indexed_page(total: int, offset: int, count: int, get: Callable[[int], T]) -> Page[T]:
+    """Materialize only the requested range, preserving count=0 semantics."""
+    if offset < 0 or count < 0:
+        raise IDAError("offset and count must be >= 0", IDAErrorKind.INVALID_INPUT)
+    end = min(offset + count, total) if count else total
+    return Page(data=[get(i) for i in range(offset, end)], total=total, next_offset=end if end < total else None)
 
 
 def paginate(data: list[T], offset: int, count: int) -> Page[T]:

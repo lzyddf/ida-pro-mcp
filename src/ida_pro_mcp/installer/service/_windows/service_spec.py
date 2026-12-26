@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
+from ....policy import ToolPolicy
 from ....runtime_args import HTTP_TRANSPORTS, HTTPTransport, build_serve_argv
 
 _SCHEMA_VERSION = 1
@@ -21,6 +22,7 @@ class ServiceSpec:
     port: int
     unsafe: bool = False
     schema_version: int = _SCHEMA_VERSION
+    policy: ToolPolicy = field(default_factory=ToolPolicy)
 
     def __post_init__(self) -> None:
         if isinstance(self.schema_version, bool) or self.schema_version != _SCHEMA_VERSION:
@@ -46,7 +48,7 @@ class ServiceSpec:
             host=self.host,
             port=self.port,
             unsafe=self.unsafe,
-        )
+        ) + self.policy.argv()
 
     def endpoint_url(self, *, host: str | None = None) -> str:
         """Return the transport endpoint for a bind or client host."""
@@ -80,6 +82,7 @@ class ServiceSpec:
                 host=raw["host"],
                 port=raw["port"],
                 unsafe=raw["unsafe"],
+                policy=ToolPolicy(**raw.get("policy", {})),
             )
         except KeyError as exc:
             raise ValueError(f"service config {path} is missing {exc.args[0]!r}") from exc

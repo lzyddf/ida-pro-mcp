@@ -42,10 +42,12 @@ class IDARpcClient:
         host: str,
         port: int,
         timeout: float = DEFAULT_HTTP_TIMEOUT_S,
+        rpc_token: str | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self.timeout = timeout
+        self.rpc_token = rpc_token
         self._id_counter = itertools.count(1)
 
     def call(self, method: str, params: dict[str, Any]) -> Any:
@@ -67,9 +69,10 @@ class IDARpcClient:
 
         with contextlib.closing(conn):
             try:
-                conn.request(
-                    "POST", HTTP_ENDPOINT_PATH, payload, {"Content-Type": "application/json"}
-                )
+                headers = {"Content-Type": "application/json"}
+                if self.rpc_token:
+                    headers["Authorization"] = f"Bearer {self.rpc_token}"
+                conn.request("POST", HTTP_ENDPOINT_PATH, payload, headers)
                 response = conn.getresponse()
                 body = response.read()
             except OSError as exc:

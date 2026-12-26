@@ -57,10 +57,12 @@ _STUB_MODULES: tuple[str, ...] = (
     "ida_idp",
     "ida_kernwin",
     "ida_lines",
+    "ida_loader",
     "ida_name",
     "ida_nalt",
     "ida_segment",
     "ida_typeinf",
+    "ida_undo",
     "ida_xref",
 )
 

@@ -48,7 +48,7 @@ def get_function(address: int, *, raise_error: bool = True) -> Function | None:
     return Function(
         address=format_ea(fn.start_ea),
         name=ida_funcs.get_func_name(fn.start_ea) or "",
-        size=format_hex(fn.end_ea - fn.start_ea),
+        size=format_hex(ida_funcs.calc_func_size(fn)),
     )
 
 

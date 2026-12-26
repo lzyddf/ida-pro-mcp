@@ -22,7 +22,7 @@ import sys
 _BLOCKER = """
 import sys
 
-BLOCKED = ("pydantic", "pydantic_core")
+BLOCKED = ("pydantic", "pydantic_core", "starlette", "mcp", "anyio", "httpx", "uvicorn")
 
 
 class _Blocker:
@@ -110,5 +110,16 @@ def test_ida_side_modules_import_no_third_party_packages():
         ");"
         "assert not third_party, third_party;"
         "print('ok')"
+    )
+    assert result.returncode == 0, result.stderr
+
+def test_bootstrap_and_worker_tools_import_without_proxy_dependencies():
+    result = _run(
+        "import types;"
+        "sys.modules['ida_pro'] = types.ModuleType('ida_pro');"
+        "from ida_pro_mcp.plugin import load_tools;"
+        "load_tools();"
+        "from ida_pro_mcp.plugin import headless_bootstrap;"
+        "assert callable(headless_bootstrap.main)"
     )
     assert result.returncode == 0, result.stderr

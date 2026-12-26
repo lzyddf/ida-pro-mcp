@@ -13,7 +13,7 @@ from ..doc import Doc
 from ..errors import IDAError, IDAErrorKind
 from ..format import format_bytes, format_ea, parse_ea
 from ..ida_sync import idaread
-from ..memory import read_fixed_int
+from ..memory import read_exact, read_fixed_int
 from ..names import resolve_name_or_address
 from ..params import AddressParam, GlobalTargetParam
 from ..registry import jsonrpc
@@ -79,7 +79,7 @@ def _read_any_size(ea: int, size: int) -> str:
     value = read_fixed_int(ea, size)
     if value is not None:
         return hex(value)
-    raw = ida_bytes.get_bytes(ea, size) or b""
+    raw = read_exact(ea, size)
     return format_bytes(raw)
 
 
@@ -114,6 +114,7 @@ def read_value(
             raise IDAError(f"Unsupported width for kind={kind!r}", IDAErrorKind.INVALID_INPUT)
         return hex(value)
     if kind == "string":
+        read_exact(ea, 1)
         raw = idaapi.get_strlit_contents(ea, -1, 0)
         if raw is None:
             raise IDAError(
@@ -135,11 +136,4 @@ def read_bytes(
 ) -> str:
     """Read raw bytes at an address using a compact selectable encoding."""
     ea = parse_ea(address)
-    raw = ida_bytes.get_bytes(ea, size)
-    if raw is None or len(raw) != size:
-        actual = 0 if raw is None else len(raw)
-        raise IDAError(
-            f"Failed to read {size} bytes at {format_ea(ea)} (read {actual})",
-            IDAErrorKind.OPERATION_FAILED,
-        )
-    return _format_raw_bytes(raw, output_format)
+    return _format_raw_bytes(read_exact(ea, size), output_format)

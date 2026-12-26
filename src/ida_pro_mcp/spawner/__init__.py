@@ -11,8 +11,9 @@ The package is split by responsibility so each file stays focused:
 * :mod:`.kill_switch` -- shared cross-process protocol with
   :mod:`ida_pro_mcp.plugin.headless_bootstrap` for graceful shutdown on
   Windows (where ``SIGTERM`` is a hard kill).
-* :mod:`.idb_artifacts` -- ``fresh=True`` reanalysis support: enumerates and
-  removes the IDB files IDA may have left next to a binary.
+* :mod:`.idb_artifacts` -- ``fresh=True`` reanalysis support: stages and
+  restores database files on failure.
+* :mod:`.coordination` -- cross-process locks, fingerprints and client leases.
 * :mod:`.core` -- the :class:`Spawner` itself plus :class:`OpenResult`.
 
 Public symbols are re-exported here so ``from ida_pro_mcp.spawner import

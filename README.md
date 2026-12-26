@@ -41,7 +41,8 @@ ida-pro-mcp-headless config --ida-home "/path/to/IDA"
 ```
 
 - `--ida-home` 指向包含 `idat` / `idat.exe` 的 **IDA 安装目录**（不是可执行文件本身）；目录或 `idat` 校验失败时命令以退出码 2 结束且不输出 JSON。
-- 需要补丁、破坏性操作、类型编辑等高危工具时加 `--unsafe`。
+- 需要补丁、显式保存、重新分析或类型编辑时加 `--unsafe`。使用 `--read-only` 只查询已有会话，或用 `--profile analysis` 打开文件并做只读分析。
+- `--profile minimal` 先展示常用工具，按需调用 `list_tool_groups` 和 `load_tool_group`。
 - 也可以先设置 `IDA_PRO_HOME` 环境变量，再运行 `config`。
 
 ## 使用
@@ -64,10 +65,12 @@ ida-pro-mcp-headless config --ida-home "/path/to/IDA"
 
 ## 主要特性
 
-- **端到端驱动**：`open_file(path)` 按需启动无界面 `idat -A`，等待分析完成并返回会话 ID；`close_file()` 关闭会话。
+- **端到端驱动**：`open_file(path)` 按需启动无界面 `idat -A`，等待分析完成并返回会话 ID；`close_file()` 释放当前客户端的租约。
 - **多会话**：同时打开任意数量的二进制文件，自动发现会话，通过 `session` 参数路由。
+- **综合分析**：用 `survey_binary` 浏览文件概况，`analyze_function` 和 `analyze_component` 获取函数及组件关系。
+- **索引与对比**：按需建立内存 SQLite 索引，支持过滤函数、对比两个数据库、查找相似函数和比较本地类型。见[分析工具与示例](docs/usage.md#analysis-tools)。
 - **省 token**：`decompile_function_text` / `disassemble_function_text` 返回单个字符串，体积约为逐行结构化结果的 1/5；`read_bytes` 支持紧凑十六进制 / Base64。
-- **远程访问**：`serve --transport streamable-http` 让 MCP 客户端运行在另一台主机（无内置认证，仅限可信网络）。
+- **远程访问**：`serve --transport streamable-http` 让 MCP 客户端运行在另一台主机。非回环地址要求设置 `IDA_MCP_AUTH_TOKEN`。
 - **服务化**：`service install` 注册 Windows 计划任务，登录自启、崩溃自动重启。
 
 ## 许可证

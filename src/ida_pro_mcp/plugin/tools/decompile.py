@@ -10,7 +10,7 @@ from ..format import format_ea
 from ..ida_sync import idaread
 from ..models import DecompiledLine
 from ..names import resolve_function_target
-from ..params import FunctionTargetParam
+from ..params import FunctionTargetParam, PageCountParam, PageOffsetParam
 from ..registry import jsonrpc
 
 
@@ -50,13 +50,19 @@ def _line_address(cfunc: ida_hexrays.cfunc_t, sl, line_idx: int) -> int | None:
 
 @jsonrpc
 @idaread
-def decompile_function(function: FunctionTargetParam) -> list[DecompiledLine]:
+def decompile_function(
+    function: FunctionTargetParam, offset: PageOffsetParam = 0, count: PageCountParam = 0,
+) -> list[DecompiledLine]:
     """Decompile a named/addressed function with per-line address mapping."""
     start = resolve_function_target(function)
     cfunc = decompile_checked(start)
 
     out: list[DecompiledLine] = []
     for i, sl in enumerate(cfunc.get_pseudocode()):
+        if i < offset:
+            continue
+        if count and len(out) >= count:
+            break
         text = ida_lines.tag_remove(sl.line)
         addr = _line_address(cfunc, sl, i)
         entry: DecompiledLine = {"line": i, "text": text}
@@ -70,12 +76,19 @@ def decompile_function(function: FunctionTargetParam) -> list[DecompiledLine]:
 @idaread
 def decompile_function_text(
     function: FunctionTargetParam,
+    offset: PageOffsetParam = 0,
+    count: PageCountParam = 0,
 ) -> str:
     """Decompile a function and return the pseudocode as a single string.
 
     Token-cheaper alternative to :func:`decompile_function` when the caller
     only needs the rendered code and not the per-line address mapping.
     """
-    ea = resolve_function_target(function)
+    return pseudocode(resolve_function_target(function), offset, count)
+
+
+def pseudocode(ea: int, offset: int = 0, count: int = 0) -> str:
     cfunc = decompile_checked(ea)
-    return "\n".join(ida_lines.tag_remove(sl.line) for sl in cfunc.get_pseudocode())
+    lines = cfunc.get_pseudocode()
+    end = min(offset + count, len(lines)) if count else len(lines)
+    return "\n".join(ida_lines.tag_remove(lines[i].line) for i in range(offset, end))

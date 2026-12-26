@@ -28,6 +28,7 @@ from typing import Any, TypeVar
 import ida_kernwin
 import idaapi
 
+from .caches import invalidate_all
 from .errors import IDASyncError
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,15 @@ def idawrite(f: F) -> F:
     """Decorator: run *f* on the IDA main thread with write-safety."""
     @functools.wraps(f)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        return _sync_call(functools.partial(f, *args, **kwargs), IDASafety.SAFE_WRITE)
+        @functools.wraps(f)
+        def write():
+            try:
+                return f(*args, **kwargs)
+            finally:
+                # Partial writes and interrupted auto-analysis can also change listings.
+                invalidate_all()
+
+        return _sync_call(write, IDASafety.SAFE_WRITE)
 
     return wrapper  # type: ignore[return-value]
 

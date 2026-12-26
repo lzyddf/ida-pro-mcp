@@ -34,6 +34,10 @@ class Metadata(TypedDict):
     sha256: str
     crc32: str
     filesize: str
+    processor: str
+    bitness: int
+    byte_order: str
+    file_type: str
 
 
 class Function(TypedDict):
@@ -192,3 +196,36 @@ class PatchedByte(TypedDict):
     file_offset: str | None
     original: str
     patched: str
+
+
+class DatabaseHealth(TypedDict):
+    pid: int
+    idb_path: str
+    ida_version: str
+    processor: str
+    analysis_ready: bool
+    hexrays_ready: bool
+
+
+class Export(TypedDict):
+    address: str
+    name: str
+    ordinal: int | None
+    forwarder: str | None
+
+
+class FunctionLookup(TypedDict):
+    query: str
+    function: Function | None
+    error: str | None
+
+
+class CallEdge(TypedDict):
+    source: str
+    target: str
+
+
+class CallGraph(TypedDict):
+    nodes: list[Function]
+    edges: list[CallEdge]
+    truncated: bool

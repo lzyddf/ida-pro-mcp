@@ -61,7 +61,7 @@ def test_search_clips_to_segment_and_resumes_at_next_overlapping_match(monkeypat
         return next((ea for ea in (0x1000, 0x1001) if ea >= start), _BADADDR)
 
     monkeypatch.setattr(search.ida_bytes, "find_bytes", find_bytes, raising=False)
-    monkeypatch.setattr(search.ida_bytes, "get_bytes", lambda _ea, size, _flags: b"\xa1" * size, raising=False)
+    monkeypatch.setattr(search, "read_exact", lambda _ea, size: b"\xa1" * size, raising=False)
     search_bytes = inspect.unwrap(search.find_bytes)
     assert search_bytes("A? ?1", "0xff0", "0x1004", segment="data", limit=1) == {
         "addresses": ["0x1000"], "next_address": "0x1001",
@@ -98,6 +98,10 @@ def test_cfg_emits_internal_block_ids_and_addresses(monkeypatch):
 def test_rebuild_validates_existing_and_new_instruction_boundaries(monkeypatch):
     start, end = 0x1000, 0x1004
     sequence = []
+    monkeypatch.setattr(analysis, "read_exact", lambda _start, _size: b"data")
+    monkeypatch.setattr(analysis.ida_undo, "create_undo_point", lambda _name: True)
+    monkeypatch.setattr(analysis.ida_undo, "perform_undo", lambda: True)
+    monkeypatch.setattr(analysis.ida_bytes, "get_item_size", lambda _ea: 2)
     monkeypatch.setattr(analysis.ida_bytes, "is_mapped", lambda _ea: True, raising=False)
     monkeypatch.setattr(analysis.ida_bytes, "get_item_head", lambda _ea: start, raising=False)
     monkeypatch.setattr(analysis.ida_bytes, "get_item_end", lambda _ea: end, raising=False)
@@ -136,3 +140,6 @@ def test_rebuild_validates_existing_and_new_instruction_boundaries(monkeypatch):
     monkeypatch.setattr(analysis.idautils, "DecodeInstruction", lambda _ea: SimpleNamespace(size=2), raising=False)
     assert reanalyse("0x1000", "0x1004", rebuild_code=True)["rebuilt_code"]
     assert sequence == ["undefine", "analyse", "invalidate"]
+    monkeypatch.setattr(analysis.ida_bytes, "get_item_size", lambda _ea: 4)
+    with pytest.raises(IDAError, match="original items restored"):
+        reanalyse("0x1000", "0x1004", rebuild_code=True)

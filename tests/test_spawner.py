@@ -136,6 +136,28 @@ class TestClose:
 
 
 class TestFresh:
+    @pytest.mark.parametrize("suffix", [".i64", ".idb", ".id0"])
+    def test_database_input_is_never_removed(self, tmp_path, fake_idat, suffix):
+        target = tmp_path / ("input" + suffix)
+        target.write_bytes(b"original")
+        with pytest.raises(ValueError, match="original binary"):
+            Spawner().open(target, fresh=True)
+        assert target.read_bytes() == b"original"
+
+    @pytest.mark.parametrize("cause", ["no_ida", "exit"])
+    def test_failure_preserves_previous_database_and_siblings(self, fake_binary, fake_idat, monkeypatch, cause):
+        previous = Path(str(fake_binary) + ".i64")
+        sibling = fake_binary.with_suffix(".i64")
+        for path in (previous, sibling):
+            path.write_bytes(b"manual edits")
+        if cause == "no_ida":
+            monkeypatch.delenv("IDA_PRO_HOME")
+        else:
+            monkeypatch.setenv("FAKE_IDAT_BEHAVIOR", "exit")
+        with pytest.raises((IdatNotFoundError, RuntimeError)):
+            Spawner().open(fake_binary, fresh=True)
+        assert previous.read_bytes() == sibling.read_bytes() == b"manual edits"
+
     def test_fresh_deletes_idb_artifacts(self, fake_binary, fake_idat):
         idb = fake_binary.with_suffix(fake_binary.suffix + ".i64")
         idb.write_bytes(b"old idb")
@@ -234,3 +256,103 @@ def test_session_id_stable_across_opens(fake_binary, fake_idat):
         assert second.reused is False
     finally:
         spawner.close(second.session.session_id, timeout=5.0)
+
+
+def test_last_proxy_releases_shared_worker(fake_binary, fake_idat):
+    first, second = Spawner(), Spawner()
+    original = first.open(fake_binary).session
+    adopted = second.open(fake_binary)
+    assert adopted.reused and adopted.session == original
+    assert first.close(original.session_id) is None
+    assert session.get(original.session_id) == original
+    assert second.close(original.session_id) is True
+    assert first._handles[original.pid].wait(timeout=3) == 0
+
+
+def test_changed_input_is_not_silently_reused(fake_binary, fake_idat):
+    spawner = Spawner()
+    original = spawner.open(fake_binary).session
+    try:
+        fake_binary.write_bytes(b"new input")
+        with pytest.raises(RuntimeError, match="Input changed"):
+            spawner.open(fake_binary)
+    finally:
+        spawner.close(original.session_id)
+
+
+def test_crashed_components_preserved_before_reopening_packed_copy(fake_binary, fake_idat):
+    packed = Path(str(fake_binary) + ".i64")
+    loose = Path(str(fake_binary) + ".id0")
+    packed.write_bytes(b"packed")
+    loose.write_bytes(b"interrupted")
+    spawner = Spawner()
+    result = spawner.open(fake_binary)
+    try:
+        assert (Path(result.recovery_backup) / loose.name).read_bytes() == b"interrupted"
+        assert packed.read_bytes() == b"packed" and not loose.exists()
+    finally:
+        spawner.close(result.session.session_id)
+
+
+def test_lock_is_shared_with_another_process(isolate_sessions_dir):
+    import subprocess
+
+    from ida_pro_mcp.spawner.coordination import session_lock
+
+    script = """
+import sys
+from pathlib import Path
+from ida_pro_mcp.plugin import session
+from ida_pro_mcp.spawner.coordination import session_lock
+session.base_dir = lambda: Path(sys.argv[1])
+try:
+    with session_lock('shared', timeout=0.2):
+        sys.exit(1)
+except TimeoutError:
+    sys.exit(0)
+"""
+    with session_lock("shared"):
+        subprocess.run([sys.executable, "-c", script, str(isolate_sessions_dir)], timeout=5, check=True)
+
+
+def test_unexpired_lease_blocks_idle_exit(isolate_sessions_dir):
+    import os
+
+    from ida_pro_mcp.spawner.coordination import Leases, idle_expired
+
+    info = session.make_info(
+        session_id="idle", host="127.0.0.1", port=3210, pid=os.getpid(),
+        idb_path="/tmp/idle.i64", input_file="/tmp/idle", idle_timeout=30,
+    )
+    session.write(info)
+    leases = Leases()
+    leases.acquire(info)
+    assert not idle_expired(info, time.monotonic() - 60)
+    assert leases.release(info)
+    assert not idle_expired(info, time.monotonic())
+    assert idle_expired(info, time.monotonic() - 60)
+    assert session.get(info.session_id) is None
+
+
+def test_mcp_transport_disconnect_releases_only_its_lease(fake_binary, fake_idat):
+    import asyncio
+
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from ida_pro_mcp.server import build_mcp_server
+    from ida_pro_mcp.session_registry import SessionRegistry
+
+    app = build_mcp_server(SessionRegistry(), include_unsafe=False, spawner=Spawner())
+
+    async def exercise():
+        async with create_connected_server_and_client_session(app._mcp_server) as first:
+            opened = await first.call_tool("open_file", {"path": str(fake_binary)})
+            assert not opened.isError
+            sid = opened.structuredContent["session_id"]
+            async with create_connected_server_and_client_session(app._mcp_server) as second:
+                adopted = await second.call_tool("open_file", {"path": str(fake_binary)})
+                assert adopted.structuredContent["reused"]
+            assert session.get(sid) is not None
+        assert session.get(sid) is None
+
+    asyncio.run(exercise())

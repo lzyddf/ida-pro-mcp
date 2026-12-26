@@ -75,6 +75,7 @@ class RPCRegistry:
     def __init__(self) -> None:
         self.methods: dict[str, Callable[..., Any]] = {}
         self.unsafe: set[str] = set()
+        self.allowed_methods: frozenset[str] | None = None
         # Methods whose return annotation explicitly permits ``None`` -- their
         # ``None`` results bypass the void marker substitution in dispatch().
         self.nullable_result: set[str] = set()
@@ -177,6 +178,10 @@ class RPCRegistry:
         the tool explicitly declared ``Optional[X]`` / ``X | None``, in which
         case ``None`` is a meaningful value and is forwarded as-is.
         """
+        if self.allowed_methods is not None and method not in self.allowed_methods:
+            raise JSONRPCError(
+                JSONRPCErrorCode.IDA_ERROR, f"Worker policy denies {method}", {"kind": "permission_denied"}
+            )
         if method not in self.methods:
             raise JSONRPCError(JSONRPCErrorCode.METHOD_NOT_FOUND, f"Method '{method}' not found")
 

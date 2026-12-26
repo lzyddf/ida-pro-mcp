@@ -7,6 +7,7 @@ must begin with ``serve``.
 """
 from __future__ import annotations
 
+import ipaddress
 from typing import Final, Literal
 
 from .plugin.constants import DEFAULT_HOST, DEFAULT_REMOTE_PORT
@@ -39,3 +40,12 @@ def build_serve_argv(
     if unsafe:
         argv.append("--unsafe")
     return argv
+
+
+def is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False

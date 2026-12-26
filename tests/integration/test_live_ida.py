@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from ida_pro_mcp.client import IDARpcClient
+from ida_pro_mcp.plugin.jsonrpc import RemoteJSONRPCError
 from ida_pro_mcp.spawner import IdatNotFoundError, Spawner, locate_idat
 
 INTEGRATION_BINARY_ENV = "IDA_PRO_MCP_INTEGRATION_BINARY"
@@ -48,14 +49,30 @@ def test_headless_ida_bootstrap_and_metadata_rpc(integration_binary: Path):
             host=result.session.host,
             port=result.session.port,
             timeout=30,
+            rpc_token=result.session.rpc_token,
         )
         metadata = client.call("get_metadata", {})
 
+        health = client.call("server_health", {})
+        assert health["pid"] == result.session.pid
+        assert health["processor"] and health["ida_version"]
+        if not result.reused:
+            saved = client.call("save_database", {})
+            assert Path(saved).is_file()
         assert metadata["module"]
         assert metadata["base"].startswith("0x")
         assert metadata["size"].startswith("0x")
         assert Path(metadata["path"]).resolve() == integration_binary
+        segments = client.call("list_segments", {})
+        if segments:
+            unmapped = max(int(seg["end"], 16) for seg in segments)
+            if unmapped + 8 < 2**64 - 1:
+                with pytest.raises(RemoteJSONRPCError, match="initialized bytes"):
+                    client.call("read_value", {"address": hex(unmapped), "kind": "qword"})
+                with pytest.raises(RemoteJSONRPCError, match="initialized bytes"):
+                    client.call("read_bytes", {"address": hex(unmapped), "size": 8})
     finally:
         # Never close a session that was already owned by another workflow.
         if not result.reused:
-            spawner.close(result.session.session_id)
+            assert spawner.close(result.session.session_id), 'IDA required forced termination'
+            assert Path(result.session.idb_path).is_file()
