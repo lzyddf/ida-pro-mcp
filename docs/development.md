@@ -44,7 +44,7 @@ uv run pytest tests
 ## 新增工具
 
 1. 在 `src/ida_pro_mcp/plugin/tools/` 中选择或创建按领域划分的模块，例如 `comments.py` 或 `stack.py`。
-2. 使用 `..registry` 中的 `@jsonrpc` 装饰函数。调试器控制、补丁、破坏性或结构性修改、原型和类型修改还必须添加 `@unsafe`；容易撤销的注释和重命名可以保留在默认集合。
+2. 使用 `..registry` 中的 `@jsonrpc` 装饰函数。补丁、破坏性或结构性修改、原型和类型修改还必须添加 `@unsafe`；容易撤销的注释和重命名可以保留在默认集合。
 3. 添加完整类型注解，它们会自动转换成 MCP 工具 schema。可以直接使用 `plugin/models.py` 中的 `TypedDict`；参数说明与数值边界用 `plugin/doc.py` 的 `Doc`，不要用 `pydantic.Field`（见下节）。
 4. 任何接触 IDA 数据库的 API 调用都必须使用 `@idaread` 或 `@idawrite`，确保执行发生在 IDA 主线程。纯代理侧能力应放在 `plugin/` 之外，`number_conversion.py` 是参考实现。
 5. 在 `tests/` 下增加对应测试。大多数逻辑应通过 `plugin/_ida_stub.py` 在普通 CI 中覆盖；只有 SDK 真实行为才进入显式 IDA 集成测试。

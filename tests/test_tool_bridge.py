@@ -35,9 +35,11 @@ def _list_tools(mcp: FastMCP):
 
 def test_safe_only_excludes_unsafe():
     _, names, _ = _build_bridged_mcp(include_unsafe=False)
-    assert "patch_address_assembles" not in names
-    assert "dbg_set_breakpoint" not in names
+    assert {"patch_address_assembles", "patch_bytes", "revert_patches"}.isdisjoint(names)
+    assert "list_patches" in names
     assert "get_metadata" in names
+    assert {"get_xrefs_from", "find_bytes", "get_function_cfg"} <= set(names)
+    assert "reanalyse_range" not in names
 
 
 def test_include_unsafe_registers_everything():
@@ -45,6 +47,9 @@ def test_include_unsafe_registers_everything():
     _, names_all, _ = _build_bridged_mcp(include_unsafe=True)
     assert set(names_safe) <= set(names_all)
     assert len(names_all) > len(names_safe)
+    assert {"patch_address_assembles", "patch_bytes", "revert_patches"} <= set(names_all)
+    assert "reanalyse_range" in names_all
+    assert not any(name.startswith("dbg_") for name in names_all)
 
 
 def test_descriptions_propagate_to_schema():
@@ -75,6 +80,7 @@ def test_simplified_remote_signatures_are_reflected_in_schema():
     assert tools["list_functions"].inputSchema.get("required", []) == []
     assert tools["get_global_variable_value"].inputSchema["required"] == ["target"]
     assert tools["read_bytes"].inputSchema["required"] == ["address", "size"]
+    assert tools["patch_bytes"].inputSchema["required"] == ["address", "hex_bytes"]
 
 
 def test_session_param_present_on_every_remote_tool():

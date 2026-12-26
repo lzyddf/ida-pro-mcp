@@ -20,8 +20,6 @@ def test_registry_populated():
 
 def test_unsafe_methods_are_marked():
     from ida_pro_mcp.plugin import rpc_registry
-    # Anything debugger or patch should be unsafe.
-    assert rpc_registry.is_unsafe("dbg_set_breakpoint")
     assert rpc_registry.is_unsafe("patch_address_assembles")
     assert not rpc_registry.is_unsafe("get_metadata")
 

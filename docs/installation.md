@@ -67,7 +67,7 @@ pip install .
 
 ```sh
 ida-pro-mcp-headless config --ida-home "/path/to/IDA"
-# 开放调试、补丁、破坏性操作、类型修改时加 --unsafe
+# 开放补丁、破坏性操作、类型修改时加 --unsafe
 ```
 
 - `--ida-home` 指向包含 `idat` / `idat.exe` 的 **IDA 安装目录**。目录不存在或缺少可执行文件时，命令以退出码 2 结束且不输出 JSON。

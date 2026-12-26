@@ -58,18 +58,19 @@ def _read_typed_global(ea: int) -> str:
                     f"Failed to read string at {format_ea(ea)}", IDAErrorKind.OPERATION_FAILED
                 )
             return f'"{raw.decode("utf-8", errors="replace").strip()}"'
-    elif ida_bytes.has_any_name(ea):
+    else:
+        flags = ida_bytes.get_flags(ea)
+        if not (ida_bytes.is_data(flags) and ida_bytes.has_any_name(flags)):
+            raise IDAError(
+                f"Failed to get type information for variable at {format_ea(ea)}",
+                IDAErrorKind.NOT_FOUND,
+            )
         size = ida_bytes.get_item_size(ea)
         if size == 0:
             raise IDAError(
                 f"Failed to get size for variable at {format_ea(ea)}",
                 IDAErrorKind.OPERATION_FAILED,
             )
-    else:
-        raise IDAError(
-            f"Failed to get type information for variable at {format_ea(ea)}",
-            IDAErrorKind.NOT_FOUND,
-        )
 
     return _read_any_size(ea, size)
 
@@ -95,7 +96,7 @@ _OUTPUT_FORMAT_DESCRIPTION = (
 @jsonrpc
 @idaread
 def get_global_variable_value(target: GlobalTargetParam) -> str:
-    """Read a typed global variable selected by name or address."""
+    """Read a global by name or address using its type or named data item size."""
     return _read_typed_global(resolve_name_or_address(target, kind="global variable"))
 
 

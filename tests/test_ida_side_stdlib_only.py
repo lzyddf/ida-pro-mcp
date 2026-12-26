@@ -65,7 +65,7 @@ def test_full_tool_registry_loads_without_pydantic():
         "load_tools();"
         "import sys;"
         "assert 'pydantic' not in sys.modules, sorted(sys.modules);"
-        "assert len(rpc_registry.methods) >= 40, len(rpc_registry.methods);"
+        "assert len(rpc_registry.methods) >= 35, len(rpc_registry.methods);"
         "print('tools:', len(rpc_registry.methods))"
     )
     assert result.returncode == 0, result.stderr

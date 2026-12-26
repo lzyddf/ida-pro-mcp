@@ -41,7 +41,7 @@ ida-pro-mcp-headless config --ida-home "/path/to/IDA"
 ```
 
 - `--ida-home` 指向包含 `idat` / `idat.exe` 的 **IDA 安装目录**（不是可执行文件本身）；目录或 `idat` 校验失败时命令以退出码 2 结束且不输出 JSON。
-- 需要调试、补丁、破坏性操作、类型编辑等高危工具时加 `--unsafe`。
+- 需要补丁、破坏性操作、类型编辑等高危工具时加 `--unsafe`。
 - 也可以先设置 `IDA_PRO_HOME` 环境变量，再运行 `config`。
 
 ## 使用

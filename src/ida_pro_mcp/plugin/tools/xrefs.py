@@ -1,16 +1,21 @@
 """Cross-reference tools."""
 from __future__ import annotations
 
+from typing import Annotated
+
 import ida_idaapi
 import ida_typeinf
+import ida_xref
 import idautils
 
+from ..doc import Doc
 from ..errors import IDAErrorKind, ensure_ok
 from ..format import format_ea, parse_ea
 from ..funcs import get_function
 from ..ida_sync import idaread
 from ..models import Xref
 from ..params import AddressParam, FieldNameParam, StructureNameParam
+from ..ranges import validate_range
 from ..registry import jsonrpc
 
 
@@ -28,6 +33,19 @@ def get_xrefs_to(address: AddressParam) -> list[Xref]:
     """Get all cross references to the given address"""
     target = parse_ea(address)
     return [_xref_for(xref.frm, bool(xref.iscode)) for xref in idautils.XrefsTo(target)]  # type: ignore[attr-defined]
+
+
+@jsonrpc
+@idaread
+def get_xrefs_from(
+    address: AddressParam,
+    include_flow: Annotated[bool, Doc("Include ordinary flow to the next instruction")] = False,
+) -> list[Xref]:
+    """Get outgoing code and data references from an instruction or data item address."""
+    source = parse_ea(address)
+    validate_range(source, source + 1)
+    flags = ida_xref.XREF_ALL if include_flow else ida_xref.XREF_FAR
+    return [_xref_for(xref.to, bool(xref.iscode)) for xref in idautils.XrefsFrom(source, flags)]
 
 
 @jsonrpc

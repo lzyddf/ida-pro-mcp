@@ -37,15 +37,17 @@ _EXPECTED_FIELDS: list[tuple[type, set[str], set[str]]] = [
         {"return_type", "arguments"},
     ),
     (models.Xref, {"address", "type", "function"}, set()),
+    (models.ByteSearchResult, {"addresses", "next_address"}, set()),
+    (models.BasicBlock, {"id", "start", "end", "predecessors", "successors"}, set()),
+    (models.FunctionCFG, {"function", "blocks"}, set()),
+    (models.RangeAnalysisResult, {"start", "end", "rebuilt_code"}, set()),
     (models.StructureMember, {"name", "offset", "size", "type"}, set()),
     (models.StructureDefinition, {"name", "size", "members"}, set()),
     (models.StructureMemberValue, {"name", "offset", "type", "size", "value"}, {"is_nested_udt"}),
     (models.StructureAtAddress, {"struct_name", "address", "members"}, set()),
     (models.Callee, {"address", "name", "type"}, set()),
-    (models.RegisterValue, {"name", "value"}, set()),
-    (models.ThreadRegisters, {"thread_id", "registers"}, set()),
-    (models.Breakpoint, {"ea", "enabled", "condition"}, set()),
-    (models.CallStackFrame, {"address"}, {"module", "symbol", "error"}),
+    (models.PatchResult, {"address", "before", "after"}, set()),
+    (models.PatchedByte, {"address", "file_offset", "original", "patched"}, set()),
 ]
 
 

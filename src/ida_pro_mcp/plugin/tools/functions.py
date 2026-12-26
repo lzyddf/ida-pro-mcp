@@ -1,7 +1,9 @@
 """Function-level RPC tools (lookup, listing, callees, callers, entry points)."""
 from __future__ import annotations
 
+import ida_bytes
 import ida_entry
+import ida_idp
 import idaapi
 import idautils
 import idc
@@ -20,7 +22,6 @@ from ..params import (
 from ..registry import jsonrpc
 from ._helpers import paginate
 
-_CALL_OPS = (idaapi.NN_call, idaapi.NN_callfi, idaapi.NN_callni)
 _DIRECT_CALL_OP_TYPES = (idaapi.o_mem, idaapi.o_near, idaapi.o_far)
 
 
@@ -47,28 +48,22 @@ def list_functions(
 def get_callees(function: FunctionTargetParam) -> list[Callee]:
     """Get all direct callees of a function selected by name or address."""
     func = get_func_or_raise(function)
-    func_start = func.start_ea
-    func_end = idc.find_func_end(func_start)
-
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[int] = set()
     callees: list[Callee] = []
-    current_ea = func_start
-    while current_ea < func_end:
-        insn = idaapi.insn_t()
-        idaapi.decode_insn(insn, current_ea)
-        if insn.itype in _CALL_OPS:
-            target = idc.get_operand_value(current_ea, 0)
-            target_type = idc.get_operand_type(current_ea, 0)
-            if target_type in _DIRECT_CALL_OP_TYPES:
-                func_type = "internal" if idaapi.get_func(target) is not None else "external"
-                func_name = idc.get_name(target)
-                if func_name:
-                    address = format_ea(target)
-                    key = (address, func_name, func_type)
-                    if key not in seen:
-                        seen.add(key)
-                        callees.append(Callee(address=address, name=func_name, type=func_type))
-        current_ea = idc.next_head(current_ea, func_end)
+    for ea in idautils.FuncItems(func.start_ea):
+        if not ida_bytes.is_code(ida_bytes.get_flags(ea)):
+            continue
+        insn = idautils.DecodeInstruction(ea)
+        if insn is None or not ida_idp.is_call_insn(insn):
+            continue
+        target = next((op.addr for op in insn if op.type in _DIRECT_CALL_OP_TYPES), None)
+        if target is None or target in seen:
+            continue
+        name = idc.get_name(target)
+        if name:
+            seen.add(target)
+            kind = "internal" if idaapi.get_func(target) is not None else "external"
+            callees.append(Callee(address=format_ea(target), name=name, type=kind))
     return callees
 
 
@@ -79,14 +74,12 @@ def get_callers(function: FunctionTargetParam) -> list[Function]:
     target = get_func_or_raise(function).start_ea
     callers: dict[str, Function] = {}
     for caller_address in idautils.CodeRefsTo(target, 0):
+        insn = idautils.DecodeInstruction(caller_address)
+        if insn is None or not ida_idp.is_call_insn(insn):
+            continue
         func = make_function(caller_address, raise_error=False)
-        if not func:
-            continue
-        insn = idaapi.insn_t()
-        idaapi.decode_insn(insn, caller_address)
-        if insn.itype not in _CALL_OPS:
-            continue
-        callers[func["address"]] = func
+        if func:
+            callers[func["address"]] = func
     return list(callers.values())
 
 

@@ -60,3 +60,22 @@ def test_read_bytes_rejects_unreadable_ranges(monkeypatch):
     raw_read_bytes = inspect.unwrap(data.read_bytes)
     with pytest.raises(IDAError, match="Failed to read 4 bytes"):
         raw_read_bytes("0x401000", 4)
+
+
+@pytest.mark.parametrize("is_data", [True, False])
+def test_global_without_type_uses_flags_for_named_data(monkeypatch, is_data):
+    ea = 0x100001000
+    flags = object()
+    monkeypatch.setattr(data.ida_typeinf, "tinfo_t", object, raising=False)
+    monkeypatch.setattr(data.ida_nalt, "get_tinfo", lambda _tif, _ea: False, raising=False)
+    monkeypatch.setattr(data.ida_bytes, "get_flags", lambda address: flags if address == ea else None, raising=False)
+    monkeypatch.setattr(data.ida_bytes, "has_any_name", lambda value: value is flags, raising=False)
+    monkeypatch.setattr(data.ida_bytes, "is_data", lambda value: value is flags and is_data, raising=False)
+    monkeypatch.setattr(data.ida_bytes, "get_item_size", lambda _ea: 8, raising=False)
+    monkeypatch.setattr(data, "read_fixed_int", lambda address, size: 0x1234 if (address, size) == (ea, 8) else None)
+
+    if is_data:
+        assert data._read_typed_global(ea) == "0x1234"
+    else:
+        with pytest.raises(IDAError, match="Failed to get type information"):
+            data._read_typed_global(ea)

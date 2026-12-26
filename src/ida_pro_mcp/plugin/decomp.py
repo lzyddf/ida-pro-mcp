@@ -16,14 +16,26 @@ import idaapi
 from .errors import IDAError, IDAErrorKind
 from .format import format_ea
 
+_cache_invalidated = False
+
+
+def invalidate_decompiler_cache() -> None:
+    """Flush stale pseudocode on the next decompilation."""
+    global _cache_invalidated
+    _cache_invalidated = True
+
 
 def decompile_checked(address: int) -> ida_hexrays.cfunc_t:
     """Decompile *address* or raise :class:`IDAError` with a useful message."""
+    global _cache_invalidated
     if not ida_hexrays.init_hexrays_plugin():
         raise IDAError(
             "Hex-Rays decompiler is not available",
             IDAErrorKind.DECOMPILER_UNAVAILABLE,
         )
+    if _cache_invalidated:
+        ida_hexrays.clear_cached_cfuncs()
+        _cache_invalidated = False
     error = ida_hexrays.hexrays_failure_t()
     cfunc = ida_hexrays.decompile_func(address, error, ida_hexrays.DECOMP_WARNINGS)
     if not cfunc:

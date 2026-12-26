@@ -32,31 +32,37 @@ def test_get_callers_deduplicates_by_canonical_function(monkeypatch):
     monkeypatch.setattr(
         functions.idautils,
         "CodeRefsTo",
-        lambda target, _flow: [0x402005, 0x402020] if target == 0x401000 else [],
+        lambda target, _flow: [0x402005, 0x403000, 0x402020] if target == 0x401000 else [],
         raising=False,
     )
-    monkeypatch.setattr(
-        functions,
-        "make_function",
-        lambda _ea, raise_error=False: {
-            "address": "0x402000",
-            "name": "caller",
-            "size": "0x40",
-        },
-    )
-    monkeypatch.setattr(functions, "_CALL_OPS", (7,))
-
-    class _Insn:
-        itype = 0
-
-    def _decode(insn, _ea):
-        insn.itype = 7
-        return 1
-
-    monkeypatch.setattr(functions.idaapi, "insn_t", _Insn, raising=False)
-    monkeypatch.setattr(functions.idaapi, "decode_insn", _decode, raising=False)
+    caller = {"address": "0x402000", "name": "caller", "size": "0x40"}
+    jump = {"address": "0x403000", "name": "jump", "size": "0x4"}
+    functions_by_ea = {0x402005: caller, 0x402020: caller, 0x403000: jump}
+    monkeypatch.setattr(functions, "make_function", lambda ea, raise_error=False: functions_by_ea[ea])
+    monkeypatch.setattr(functions.idautils, "DecodeInstruction", lambda ea: ea, raising=False)
+    monkeypatch.setattr(functions.ida_idp, "is_call_insn", lambda ea: ea != 0x403000, raising=False)
 
     raw_get_callers = inspect.unwrap(functions.get_callers)
-    assert raw_get_callers("main") == [
-        {"address": "0x402000", "name": "caller", "size": "0x40"}
-    ]
+    assert raw_get_callers("main") == [caller]
+
+
+def test_get_callees_uses_processor_call_detection(monkeypatch):
+    start = 0x401000
+    target = 0x402000
+    register = SimpleNamespace(type=1)
+    direct = SimpleNamespace(type=2, addr=target)
+    call = [register, direct]
+    jump = [SimpleNamespace(type=2, addr=0x403000)]
+    instructions = {start: call, start + 4: jump, start + 8: [register], start + 12: call}
+    monkeypatch.setattr(functions, "get_func_or_raise", lambda _target: SimpleNamespace(start_ea=start))
+    monkeypatch.setattr(functions.idautils, "FuncItems", lambda _start: instructions, raising=False)
+    monkeypatch.setattr(functions.ida_bytes, "get_flags", lambda _ea: 1, raising=False)
+    monkeypatch.setattr(functions.ida_bytes, "is_code", bool, raising=False)
+    monkeypatch.setattr(functions.idautils, "DecodeInstruction", instructions.get, raising=False)
+    monkeypatch.setattr(functions.ida_idp, "is_call_insn", lambda insn: insn is not jump, raising=False)
+    monkeypatch.setattr(functions, "_DIRECT_CALL_OP_TYPES", (direct.type,))
+    monkeypatch.setattr(functions.idc, "get_name", lambda _ea: "callee", raising=False)
+    monkeypatch.setattr(functions.idaapi, "get_func", lambda _ea: None, raising=False)
+
+    raw_get_callees = inspect.unwrap(functions.get_callees)
+    assert raw_get_callees("main") == [{"address": "0x402000", "name": "callee", "type": "external"}]

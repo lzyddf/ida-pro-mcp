@@ -111,7 +111,10 @@ def set_local_variable_type(
     variable_name: VariableNameParam,
     new_type: TypeNameParam,
 ):
-    """Set a local variable's type."""
+    """Set a local variable's type.
+
+    After changing the prototype, use decompile_function_text to get the current variable name.
+    """
     new_tif = parse_c_type(new_type)
     func = get_func_or_raise(function)
     ensure_ok(

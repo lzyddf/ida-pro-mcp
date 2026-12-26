@@ -45,15 +45,15 @@ _STUB_MODULES: tuple[str, ...] = (
     "idaapi",
     "idautils",
     "idc",
+    "ida_auto",
     "ida_bytes",
-    "ida_dbg",
     "ida_entry",
     "ida_frame",
     "ida_funcs",
+    "ida_gdl",
     "ida_hexrays",
     "ida_ida",
     "ida_idaapi",
-    "ida_idd",
     "ida_idp",
     "ida_kernwin",
     "ida_lines",
@@ -61,6 +61,7 @@ _STUB_MODULES: tuple[str, ...] = (
     "ida_nalt",
     "ida_segment",
     "ida_typeinf",
+    "ida_xref",
 )
 
 

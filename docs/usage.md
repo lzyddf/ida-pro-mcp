@@ -60,17 +60,41 @@ ida-pro-mcp-headless session close --all --force
 
 ## 可用工具
 
-默认工具集包含只读分析，以及容易撤销的注释和重命名。`--unsafe` 额外开放调试器控制、字节补丁、破坏性重新分析、结构修改和原型/类型设置。
+默认工具集包含只读分析，以及容易撤销的注释和重命名。`--unsafe` 额外开放字节补丁、破坏性重新分析、结构修改和原型/类型设置。需要运行时调试或管理断点时，请在图形界面版 IDA 中操作。
 
 以下工具针对大模型上下文开销做了优化：
 
 - `decompile_function_text(function)`：按十六进制地址或名称反编译函数，并返回单个伪代码字符串。不需要逐行地址映射时，应优先于 `decompile_function`；后者经过 JSON 编码后的体积约大五倍。
 - `disassemble_function_text(function)`：以 `<地址>  <指令>[  ; <注释>]` 形式返回单个反汇编字符串，用户标签单独成行。不需要逐行结构化数据时，应优先于 `disassemble_function`。
 - `get_function(function)`：使用函数名或函数内部任意地址查询函数，返回的地址始终是规范化的函数起始地址。
-- `get_global_variable_value(target)`：按名称或地址读取带类型的全局变量。
+- `get_global_variable_value(target)`：按名称或地址读取全局变量。优先使用类型确定读取大小，也支持按 IDA 已定义的带名称数据项大小读取。对于仅有标签的地址，已知大小时可使用 `read_value` 或 `read_bytes`。
 - `read_value(address, kind)`：读取 byte、word、dword、qword 或 NUL 结尾字符串。`read_bytes(address, size, output_format="hex_compact")` 用于原始字节范围，并支持 `hex_spaced`、`hex_compact` 和 `base64`。
 - `convert_number(text, size=None)`：在代理侧执行数字和字节转换，即使尚未打开 IDA 会话也能使用。
 - 列表工具默认使用 `offset=0, count=100`；只有翻页时才需要显式传入分页参数。
 - `list_segments()`：低开销查看节/段、权限、IDA 段类别和位数，适合在深入具体地址前快速了解二进制布局。
 
+调用 `set_function_prototype` 后，先用 `decompile_function_text` 查看更新后的伪代码，再把当前的变量名传给 `set_local_variable_type`。参数名和局部变量名可能随原型变化。
+
 完整工具实现位于 `src/ida_pro_mcp/plugin/tools/`。MCP 客户端也会在运行时通过 `tools/list` 自动枚举当前实际开放的工具。
+
+## 交叉引用、字节搜索和控制流
+
+| 只读工具 | 用法 |
+| --- | --- |
+| `get_xrefs_from(address, include_flow=False)` | 查询从指令或数据项起始地址发出的代码与数据引用。开启 `include_flow` 可查看流向下一条指令的普通顺序引用。 |
+| `find_bytes(pattern, start_address=None, end_address=None, segment=None, limit=100)` | 在 IDA 段中搜索十六进制字节。支持 `??` 或 `?` 匹配任意字节，支持 `A?` 或 `?F` 匹配半字节，以及重叠命中。可按段名和左闭右开的地址范围过滤。续查时使用 `next_address` 作为 `start_address`，并保留其余参数。 |
+| `get_function_cfg(function)` | 按名称或函数内地址获取函数的基本块、地址范围及前驱和后继块 ID。每个基本块的结束地址为排他边界。 |
+
+## IDB 补丁
+
+补丁写入 IDB，原始输入文件保留原样。写入和撤销工具需要 `--unsafe`，默认工具集也提供只读的 `list_patches`。
+
+| 工具 | 用法 |
+| --- | --- |
+| `patch_bytes(address, hex_bytes, expected_hex=None)` | 写入紧凑或以空格分隔的十六进制字节，返回 `before` 和 `after`。可先用 `read_bytes` 读取当前值并传为 `expected_hex`，只有当前值匹配才写入。 |
+| `patch_address_assembles(address, instructions)` | 接受分号或换行分隔的指令。在全部指令汇编成功后写入，支持范围由 IDA 的处理器模块决定。已有机器码时可直接用 `patch_bytes`。 |
+| `list_patches(start_address=None, end_address=None, offset=0, count=100)` | 分页查看补丁地址、原始值、当前值和文件偏移。结束地址不包含在范围内。无法映射到文件的字节以 `null` 表示文件偏移。 |
+| `revert_patches(address, size)` | 撤销指定范围内的补丁，恢复到 IDA 首次记录的原字节，返回恢复的字节数。未打补丁的字节不受影响。 |
+| `reanalyse_range(start_address, end_address, rebuild_code=False)` | 用 IDA 重新分析指定的左闭右开范围，需要 `--unsafe`。`rebuild_code=True` 会先取消原代码项的定义，再按当前字节重新建项。重建范围须与旧条目对齐且能容纳新指令，范围内的已定义项须是函数入口之外的指令。 |
+
+写入范围须由已初始化的 8 位字节组成。写入和撤销后会刷新受影响的现有指令分析，并在下一次反编译时清除旧的伪代码缓存。汇编写入的长度由编码决定。若编码改变了指令长度，IDA 仍可能沿用旧的指令边界。

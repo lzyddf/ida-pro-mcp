@@ -136,17 +136,16 @@ class RPCRegistry:
         Selection policy (apply consistently when adding new tools):
 
         * **Mark unsafe** when *any* of the following hold:
-          - patches bytes / writes to the debuggee (``patch_bytes``,
-            ``add_bpt``, ``start_process`` and friends);
+          - patches or reverts bytes (``patch_bytes``,
+            ``patch_address_assembles``, ``revert_patches``);
           - changes a *type*, prototype, or local declaration -- these can
             silently break decompilation and are tedious to revert
             (``set_function_prototype``, ``set_local_variable_type``,
             ``set_global_variable_type``, ``declare_c_type``,
             ``set_stack_frame_variable_type``);
-          - destroys structure (``delete_stack_frame_variable``,
-            ``delete_*``) or creates a slot that may overwrite an existing
-            one (``create_stack_frame_variable``);
-          - controls the debugger lifecycle (``dbg_*`` tools).
+          - rebuilds analysis (``reanalyse_range``), destroys structure
+            (``delete_stack_frame_variable``, ``delete_*``), or creates a slot
+            that may overwrite an existing one (``create_stack_frame_variable``).
 
         * **Leave safe** for cheap, easily-reversible writes:
           - rename operations (``rename_function``, ``rename_local_variable``,

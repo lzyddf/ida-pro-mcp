@@ -45,7 +45,6 @@ class IDAErrorKind(StrEnum):
     DECOMPILER_UNAVAILABLE = "decompiler_unavailable"
     OPERATION_FAILED = "operation_failed"
     PERMISSION_DENIED = "permission_denied"
-    DEBUGGER_INACTIVE = "debugger_inactive"
 
 
 class JSONRPCError(Exception):

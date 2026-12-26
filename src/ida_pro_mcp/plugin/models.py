@@ -123,6 +123,30 @@ class Xref(TypedDict):
     function: Function | None
 
 
+class ByteSearchResult(TypedDict):
+    addresses: list[str]
+    next_address: str | None
+
+
+class BasicBlock(TypedDict):
+    id: int
+    start: str
+    end: str
+    predecessors: list[int]
+    successors: list[int]
+
+
+class FunctionCFG(TypedDict):
+    function: Function
+    blocks: list[BasicBlock]
+
+
+class RangeAnalysisResult(TypedDict):
+    start: str
+    end: str
+    rebuilt_code: bool
+
+
 class StructureMember(TypedDict):
     name: str
     offset: str
@@ -157,24 +181,14 @@ class Callee(TypedDict):
     type: str  # "internal" | "external"
 
 
-class RegisterValue(TypedDict):
-    name: str
-    value: str
-
-
-class ThreadRegisters(TypedDict):
-    thread_id: int
-    registers: list[RegisterValue]
-
-
-class Breakpoint(TypedDict):
-    ea: str
-    enabled: bool
-    condition: str | None
-
-
-class CallStackFrame(TypedDict):
+class PatchResult(TypedDict):
     address: str
-    module: NotRequired[str]
-    symbol: NotRequired[str]
-    error: NotRequired[str]
+    before: str
+    after: str
+
+
+class PatchedByte(TypedDict):
+    address: str
+    file_offset: str | None
+    original: str
+    patched: str
