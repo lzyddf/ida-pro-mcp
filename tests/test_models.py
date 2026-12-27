@@ -20,13 +20,25 @@ from ida_pro_mcp.plugin import models
 # "Optional" means ``NotRequired[...]`` in the TypedDict; required keys must
 # always appear in valid responses.
 _EXPECTED_FIELDS: list[tuple[type, set[str], set[str]]] = [
-    (models.Metadata, {"path", "module", "base", "size", "md5", "sha256", "crc32", "filesize", "processor", "bitness", "byte_order", "file_type"}, set()),
-    (models.DatabaseHealth, {"pid", "idb_path", "ida_version", "processor", "analysis_ready", "hexrays_ready"}, set()),
+    (
+        models.Metadata,
+        {"path", "module", "base", "size", "md5", "sha256", "crc32", "filesize", "processor",
+         "bitness", "byte_order", "file_type", "address_bits", "pointer_bits", "ida_pointer_bits",
+         "code_byte_bits", "data_byte_bits", "abi", "decompiler_status"},
+        set(),
+    ),
+    (models.DecompilationAttempt, {"address", "status", "error"}, set()),
+    (
+        models.DatabaseHealth,
+        {"pid", "idb_path", "ida_version", "processor", "analysis_ready", "hexrays_ready",
+         "hexrays_initialized", "decompiler_status", "last_decompilation"},
+        set(),
+    ),
     (models.Export, {"address", "name", "ordinal", "forwarder"}, set()),
     (models.CallEdge, {"source", "target"}, set()),
     (models.CallGraph, {"nodes", "edges", "truncated"}, set()),
     (models.FunctionLookup, {"query", "function", "error"}, set()),
-    (models.Function, {"address", "name", "size"}, set()),
+    (models.Function, {"address", "name", "size"}, {"local_entry", "source"}),
     (models.ConvertedNumber, {"decimal", "hexadecimal", "bytes", "ascii", "binary"}, set()),
     (models.Page, {"data", "total", "next_offset"}, set()),
     (models.Global, {"address", "name"}, set()),
@@ -41,7 +53,7 @@ _EXPECTED_FIELDS: list[tuple[type, set[str], set[str]]] = [
         {"name", "start_ea", "stack_frame", "lines"},
         {"return_type", "arguments"},
     ),
-    (models.Xref, {"address", "type", "function"}, set()),
+    (models.Xref, {"address", "type", "function"}, {"target"}),
     (models.ByteSearchResult, {"addresses", "next_address"}, set()),
     (models.BasicBlock, {"id", "start", "end", "predecessors", "successors"}, set()),
     (models.FunctionCFG, {"function", "blocks"}, set()),
@@ -50,7 +62,7 @@ _EXPECTED_FIELDS: list[tuple[type, set[str], set[str]]] = [
     (models.StructureDefinition, {"name", "size", "members"}, set()),
     (models.StructureMemberValue, {"name", "offset", "type", "size", "value"}, {"is_nested_udt"}),
     (models.StructureAtAddress, {"struct_name", "address", "members"}, set()),
-    (models.Callee, {"address", "name", "type"}, set()),
+    (models.Callee, {"address", "name", "type"}, {"alternate_targets"}),
     (models.PatchResult, {"address", "before", "after"}, set()),
     (models.PatchedByte, {"address", "file_offset", "original", "patched"}, set()),
 ]

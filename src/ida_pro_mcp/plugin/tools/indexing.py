@@ -7,7 +7,7 @@ from ..analysis.index import get_index, index_status
 from ..analysis.profiles import profile
 from ..doc import Doc
 from ..errors import IDAError, IDAErrorKind
-from ..funcs import get_func_or_raise
+from ..funcs import get_analysis_func
 from ..ida_sync import idaread
 from ..params import FunctionTargetParam, PageCountParam, PageOffsetParam
 from ..registry import jsonrpc
@@ -59,7 +59,7 @@ def query_functions(
 @idaread
 def get_function_profile(function: FunctionTargetParam) -> dict[str, Any]:
     """Summarize instruction shapes, CFG degrees, constants and references for a function."""
-    return profile(get_func_or_raise(function).start_ea)
+    return profile(get_analysis_func(function).start_ea)
 
 
 @jsonrpc

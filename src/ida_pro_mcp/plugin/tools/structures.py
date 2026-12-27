@@ -8,7 +8,7 @@ import ida_typeinf
 from ..errors import IDAError, IDAErrorKind, ensure_ok
 from ..format import format_ea, format_hex, format_padded_hex, parse_ea
 from ..ida_sync import idaread
-from ..memory import native_pointer_size, read_exact, read_fixed_int, read_pointer
+from ..memory import read_exact, read_fixed_int, read_pointer
 from ..models import (
     Page,
     StructureAtAddress,
@@ -91,7 +91,7 @@ _DUMP_BYTES_LIMIT = 16
 def _read_member_value(member_addr: int, member_type: ida_typeinf.tinfo_t, member_size: int) -> str:
     try:
         if member_type.is_ptr():
-            return format_padded_hex(read_pointer(member_addr), native_pointer_size())
+            return format_padded_hex(read_pointer(member_addr, member_size), member_size)
 
         value = read_fixed_int(member_addr, member_size)
         if value is not None:

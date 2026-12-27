@@ -94,8 +94,8 @@ def test_function_page_only_materializes_requested_rows(monkeypatch):
         visited.append(i)
         return SimpleNamespace(start_ea=i)
 
-    monkeypatch.setattr(functions.ida_funcs, "get_func_qty", lambda: 100_000)
-    monkeypatch.setattr(functions.ida_funcs, "getn_func", by_index)
+    monkeypatch.setattr(functions.entries.ida_funcs, "get_func_qty", lambda: 100_000)
+    monkeypatch.setattr(functions.entries.ida_funcs, "getn_func", by_index)
     monkeypatch.setattr(functions, "make_function", lambda ea: {"address": hex(ea)})
     page = inspect.unwrap(functions.list_functions)(10, 10)
     assert page["total"] == 100_000 and page["next_offset"] == 20

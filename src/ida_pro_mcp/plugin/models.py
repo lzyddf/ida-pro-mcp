@@ -38,10 +38,19 @@ class Metadata(TypedDict):
     bitness: int
     byte_order: str
     file_type: str
+    address_bits: int
+    pointer_bits: int
+    ida_pointer_bits: int
+    code_byte_bits: int
+    data_byte_bits: int
+    abi: str | None
+    decompiler_status: str
 
 
 class Function(TypedDict):
     address: str
+    local_entry: NotRequired[str]
+    source: NotRequired[str]
     name: str
     size: str
 
@@ -123,6 +132,7 @@ class DisassemblyFunction(TypedDict):
 
 class Xref(TypedDict):
     address: str
+    target: NotRequired[str]
     type: str
     function: Function | None
 
@@ -181,6 +191,7 @@ class StructureAtAddress(TypedDict):
 
 class Callee(TypedDict):
     address: str
+    alternate_targets: NotRequired[list[str]]
     name: str
     type: str  # "internal" | "external"
 
@@ -198,6 +209,12 @@ class PatchedByte(TypedDict):
     patched: str
 
 
+class DecompilationAttempt(TypedDict):
+    address: str
+    status: str
+    error: str | None
+
+
 class DatabaseHealth(TypedDict):
     pid: int
     idb_path: str
@@ -205,6 +222,9 @@ class DatabaseHealth(TypedDict):
     processor: str
     analysis_ready: bool
     hexrays_ready: bool
+    hexrays_initialized: bool
+    decompiler_status: str
+    last_decompilation: DecompilationAttempt | None
 
 
 class Export(TypedDict):

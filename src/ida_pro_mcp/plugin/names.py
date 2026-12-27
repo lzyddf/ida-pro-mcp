@@ -12,6 +12,7 @@ import ida_name
 import idaapi
 import idautils
 
+from . import entries
 from .caches import register_invalidator
 from .errors import IDAError, IDAErrorKind
 from .format import parse_ea
@@ -151,7 +152,7 @@ def resolve_function_target(target: str) -> int:
             ea = parse_ea(stripped)
         except IDAError:
             ea = None
-        if ea is not None and idaapi.get_func(ea) is not None:
+        if ea is not None and (idaapi.get_func(ea) is not None or entries.symbol_range(ea) is not None):
             return ea
 
     return lookup_function_ea_by_name(stripped)

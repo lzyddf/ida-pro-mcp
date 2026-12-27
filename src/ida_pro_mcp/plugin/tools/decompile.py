@@ -6,6 +6,7 @@ import ida_lines
 import idaapi
 
 from ..decomp import decompile_checked
+from ..entries import body_address
 from ..format import format_ea
 from ..ida_sync import idaread
 from ..models import DecompiledLine
@@ -55,7 +56,7 @@ def decompile_function(
 ) -> list[DecompiledLine]:
     """Decompile a named/addressed function with per-line address mapping."""
     start = resolve_function_target(function)
-    cfunc = decompile_checked(start)
+    cfunc = decompile_checked(body_address(start))
 
     out: list[DecompiledLine] = []
     for i, sl in enumerate(cfunc.get_pseudocode()):
@@ -88,7 +89,7 @@ def decompile_function_text(
 
 
 def pseudocode(ea: int, offset: int = 0, count: int = 0) -> str:
-    cfunc = decompile_checked(ea)
+    cfunc = decompile_checked(body_address(ea))
     lines = cfunc.get_pseudocode()
     end = min(offset + count, len(lines)) if count else len(lines)
     return "\n".join(ida_lines.tag_remove(lines[i].line) for i in range(offset, end))

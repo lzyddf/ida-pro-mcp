@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-import ida_funcs
 import idc
 
+from .. import entries
 from ..analysis.evidence import constants, exports, lookups, referenced_strings
 from ..analysis.graphs import call_graph, component_edges
 from ..doc import Doc
 from ..errors import IDAError
-from ..funcs import get_func_or_raise, get_function
+from ..funcs import get_analysis_func, get_function
 from ..ida_sync import idaread
 from ..models import CallGraph, Export, FunctionLookup, Page, String
 from ..params import FilterParam, FunctionTargetParam, PageCountParam, PageOffsetParam
@@ -33,11 +33,11 @@ def survey_binary(
 ) -> dict[str, Any]:
     """Summarize architecture, segments, entry points, imports, exports and function count."""
     imports = import_rows()
-    entries = exports()
+    exported = exports()
     return {
         "metadata": current_metadata(), "segments": segment_rows(),
-        "function_count": ida_funcs.get_func_qty(), "import_count": len(imports),
-        "entry_count": len(entries), "imports": imports[:limit], "exports": entries[:limit],
+        "function_count": entries.function_count(), "import_count": len(imports),
+        "entry_count": len(exported), "imports": imports[:limit], "exports": exported[:limit],
     }
 
 
@@ -61,14 +61,14 @@ def lookup_functions(queries: Targets) -> list[FunctionLookup]:
 @idaread
 def get_function_strings(function: FunctionTargetParam) -> list[String]:
     """Return the string literals directly referenced by instructions in this function."""
-    return referenced_strings(get_func_or_raise(function).start_ea)
+    return referenced_strings(get_analysis_func(function).start_ea)
 
 
 @jsonrpc
 @idaread
 def get_function_constants(function: FunctionTargetParam) -> list[dict[str, str]]:
     """Return immediate operands with their instruction addresses."""
-    return constants(get_func_or_raise(function).start_ea)
+    return constants(get_analysis_func(function).start_ea)
 
 
 @jsonrpc
@@ -78,10 +78,10 @@ def analyze_function(
     include: Annotated[list[Section] | None, Doc("Sections to return. Omit to include all sections.")] = None,
 ) -> dict[str, Any]:
     """Collect selected function details in one request, preserving results if decompilation fails."""
-    func = get_func_or_raise(function)
-    ea = func.start_ea
+    func = get_analysis_func(function)
+    ea = entries.canonical(func.start_ea)
     loaders = {
-        "prototype": lambda: idc.get_type(ea),
+        "prototype": lambda: idc.get_type(entries.body_address(ea)) or idc.get_type(ea),
         "pseudocode": lambda: pseudocode(ea),
         "callers": lambda: callers_at(ea),
         "callees": lambda: callees_at(ea),
@@ -118,4 +118,4 @@ def get_call_graph(
     max_nodes: Annotated[int, Doc("Maximum graph size including the root", gt=0)] = 100,
 ) -> CallGraph:
     """Traverse the call graph. Edges always point from caller to callee."""
-    return call_graph(get_function(get_func_or_raise(function).start_ea), direction, max_depth, max_nodes)
+    return call_graph(get_function(get_analysis_func(function).start_ea), direction, max_depth, max_nodes)

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from typing import Annotated
 
+import ida_bytes
 import ida_idaapi
 import ida_typeinf
 import ida_xref
 import idautils
 
+from .. import entries
 from ..doc import Doc
 from ..errors import IDAErrorKind, ensure_ok
 from ..format import format_ea, parse_ea
@@ -17,6 +19,7 @@ from ..models import Xref
 from ..params import AddressParam, FieldNameParam, StructureNameParam
 from ..ranges import validate_range
 from ..registry import jsonrpc
+from .functions import avr_calls, call_targets
 
 
 def _xref_for(addr: int, iscode: bool) -> Xref:
@@ -30,9 +33,22 @@ def _xref_for(addr: int, iscode: bool) -> Xref:
 @jsonrpc
 @idaread
 def get_xrefs_to(address: AddressParam) -> list[Xref]:
-    """Get all cross references to the given address"""
+    """Get references to an address and calls to its ABI-defined local entry, if any."""
     target = parse_ea(address)
-    return [_xref_for(xref.frm, bool(xref.iscode)) for xref in idautils.XrefsTo(target)]  # type: ignore[attr-defined]
+    refs = [_xref_for(xref.frm, bool(xref.iscode)) for xref in idautils.XrefsTo(target)]
+    local = entries.entry_map().local.get(target)
+    if local is not None:
+        for xref in idautils.XrefsTo(local, ida_xref.XREF_FAR):
+            if xref.type in (ida_xref.fl_CN, ida_xref.fl_CF):
+                item = _xref_for(xref.frm, True)
+                item["target"] = format_ea(local)
+                refs.append(item)
+    if entries.has_avr_mapping():
+        known = {ref["address"] for ref in refs if ref["type"] == "code"}
+        for site in avr_calls().get(target, ()):
+            if format_ea(site) not in known:
+                refs.append(_xref_for(site, True))
+    return refs
 
 
 @jsonrpc
@@ -45,7 +61,13 @@ def get_xrefs_from(
     source = parse_ea(address)
     validate_range(source, source + 1)
     flags = ida_xref.XREF_ALL if include_flow else ida_xref.XREF_FAR
-    return [_xref_for(xref.to, bool(xref.iscode)) for xref in idautils.XrefsFrom(source, flags)]
+    refs = [_xref_for(xref.to, bool(xref.iscode)) for xref in idautils.XrefsFrom(source, flags)]
+    if entries.has_avr_mapping():
+        known = {ref["address"] for ref in refs if ref["type"] == "code"}
+        for target in call_targets(source):
+            if format_ea(target) not in known and ida_bytes.is_code(ida_bytes.get_flags(target)):
+                refs.append(_xref_for(target, True))
+    return refs
 
 
 @jsonrpc

@@ -5,12 +5,12 @@ import ida_funcs
 import ida_nalt
 import ida_typeinf
 import idaapi
-import idautils
 import idc
 
+from .. import entries
 from ..format import format_ea
 from ..frames import collect_stack_frame_variables
-from ..funcs import get_func_or_raise
+from ..funcs import get_analysis_func
 from ..ida_sync import idaread
 from ..models import Argument, DisassemblyFunction, DisassemblyLine
 from ..params import FunctionTargetParam
@@ -66,20 +66,24 @@ def _func_signature(func_ea: int) -> tuple[str | None, list[Argument] | None]:
 @idaread
 def disassemble_function(function: FunctionTargetParam) -> DisassemblyFunction:
     """Get assembly code for a function."""
-    func: ida_funcs.func_t = get_func_or_raise(function)
-    func_name: str = ida_funcs.get_func_name(func.start_ea) or "<unnamed>"
+    func = get_analysis_func(function)
+    start = entries.canonical(func.start_ea)
+    func_name = ida_funcs.get_func_name(start) or idc.get_name(start) or "<unnamed>"
 
     lines = [
-        _disasm_one(ea, func_name, func.start_ea)
-        for ea in idautils.FuncItems(func.start_ea)
+        _disasm_one(ea, func_name, start)
+        for ea in entries.function_items(start)
         if ea != idaapi.BADADDR
     ]
-    rettype, args = _func_signature(func.start_ea)
+    body = entries.body_address(start)
+    if body != func.start_ea:
+        func = get_analysis_func(body)
+    rettype, args = _func_signature(body)
 
     out: DisassemblyFunction = {
         "name": func_name,
-        "start_ea": format_ea(func.start_ea),
-        "stack_frame": collect_stack_frame_variables(func),
+        "start_ea": format_ea(start),
+        "stack_frame": [] if isinstance(func, entries.SymbolRange) else collect_stack_frame_variables(func),
         "lines": lines,
     }
     if rettype:
@@ -115,10 +119,11 @@ def disassemble_function_text(
     ``<addr>  <instruction>[  ; <comments>]``; user-defined labels are
     emitted on their own line, the same way IDA's listing renders them.
     """
-    func = get_func_or_raise(function)
-    func_name = ida_funcs.get_func_name(func.start_ea) or "<unnamed>"
+    func = get_analysis_func(function)
+    start = entries.canonical(func.start_ea)
+    func_name = ida_funcs.get_func_name(start) or idc.get_name(start) or "<unnamed>"
     return "\n".join(
-        _render_disasm_text(_disasm_one(insn_ea, func_name, func.start_ea))
-        for insn_ea in idautils.FuncItems(func.start_ea)
+        _render_disasm_text(_disasm_one(insn_ea, func_name, start))
+        for insn_ea in entries.function_items(start)
         if insn_ea != idaapi.BADADDR
     )

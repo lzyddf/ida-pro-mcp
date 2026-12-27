@@ -96,6 +96,25 @@ uv run pytest tests/integration/test_live_ida.py -m integration
 
 未设置 `IDA_PRO_MCP_INTEGRATION_BINARY` 时，该测试明确跳过，不会尝试寻找许可证或启动 IDA。如果变量已设置但路径、IDA 安装或 RPC 链路无效，测试会失败并保留正常的启动日志供排查。测试只会关闭自己新建的会话，不会关闭已经存在且被复用的会话。
 
+## 跨架构回归
+
+`tests/fixtures/architectures/samples.zip` 包含 20 个自行编译的 ELF 样本和一个 DOS COM 样本。AVR 额外链接了一份数据段地址不同的样本，用于检查机器码摘要。已有压缩包可在各平台直接测试。更新样本时使用 Zig 0.16 和 NASM 执行 `python tests/fixtures/architectures/build.py`。
+
+在设置 `IDA_PRO_HOME` 后使用以下命令。每次测试都将样本解压到 pytest 的独立临时目录，验证保存和正常关闭。
+
+```sh
+IDA_PRO_MCP_ARCH_TESTS=1 uv run pytest tests/integration/test_architectures.py -ra
+```
+
+Windows PowerShell 使用以下命令。
+
+```powershell
+$env:IDA_PRO_MCP_ARCH_TESTS = '1'
+uv run pytest tests/integration/test_architectures.py -ra
+```
+
+测试覆盖 x86、ARM/Thumb、MIPS、PowerPC、RISC-V、SPARC、s390x、AVR、MSP430 和 16 位 DOS。当前安装缺少特定反编译器或 RV32 许可证时，测试会核对对应错误状态。全量运行时同时设置 `IDA_PRO_MCP_INTEGRATION_BINARY` 以覆盖独立冒烟测试。
+
 ## 测试策略
 
 - `tests/test_*.py`：默认快速测试，覆盖代理、安装器、会话、启动器、协议层和使用 SDK stub 的 IDA 辅助逻辑。

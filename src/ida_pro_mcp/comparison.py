@@ -51,7 +51,9 @@ def binary_changes(left: list[dict], right: list[dict], include_unchanged: bool)
             if key == "name" and _AUTO_NAME.match(identity):
                 continue
             b = candidates[identity]
-            if not a["digest"] or a["digest"] != b["digest"]:
+            if not a["digest"] or not b["digest"]:
+                kind = "unknown"
+            elif a["digest"] != b["digest"]:
                 kind = "modified"
             elif a["name"] != b["name"]:
                 kind = "renamed"

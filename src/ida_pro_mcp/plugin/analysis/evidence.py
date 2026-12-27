@@ -10,10 +10,11 @@ import idaapi
 import idautils
 import idc
 
+from .. import entries
 from ..caches import cached_rows
 from ..errors import IDAError
 from ..format import format_ea
-from ..funcs import get_func_or_raise, get_function
+from ..funcs import get_analysis_func, get_function
 from ..models import Export, FunctionLookup, String
 from ..tools.listings import string_rows
 
@@ -21,7 +22,7 @@ from ..tools.listings import string_rows
 def lookups(queries: list[str]) -> Iterator[FunctionLookup]:
     for query in queries:
         try:
-            function = get_function(get_func_or_raise(query).start_ea)
+            function = get_function(get_analysis_func(query).start_ea)
             yield FunctionLookup(query=query, function=function, error=None)
         except IDAError as exc:
             yield FunctionLookup(query=query, function=None, error=str(exc))
@@ -45,7 +46,7 @@ def string_index() -> dict[int, String]:
 
 
 def code_items(start: int) -> Iterator[int]:
-    for ea in idautils.FuncItems(start):
+    for ea in entries.function_items(start):
         if ida_bytes.is_code(ida_bytes.get_flags(ea)):
             yield ea
 

@@ -4,14 +4,14 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 
-import ida_funcs
 import ida_xref
 import idaapi
 import idautils
 import idc
 
-from ..funcs import get_function
-from ..memory import read_exact
+from ..errors import IDAError
+from ..funcs import get_analysis_func, get_function
+from ..memory import read_instruction
 from ..tools.control_flow import basic_blocks
 from ..tools.functions import callees_at
 from .evidence import code_items, string_index
@@ -21,6 +21,8 @@ def profile(ea: int) -> dict:
     function = get_function(ea)
     start = int(function["address"], 16)
     digest = hashlib.sha256()
+    complete = True
+    code_bytes = 0
     instructions: Counter[str] = Counter()
     values: set[str] = set()
     strings: set[str] = set()
@@ -29,8 +31,15 @@ def profile(ea: int) -> dict:
     for address in code_items(start):
         insn = idautils.DecodeInstruction(address)
         if insn is None:
+            complete = False
             continue
-        digest.update(read_exact(address, insn.size))
+        if complete:
+            try:
+                raw = read_instruction(address, insn.size)
+                digest.update(raw)
+                code_bytes += len(raw)
+            except IDAError:
+                complete = False
         operands = []
         for operand in insn:
             if operand.type == idaapi.o_void:
@@ -49,11 +58,13 @@ def profile(ea: int) -> dict:
 
     flow = Counter(
         f"{len(block['predecessors'])}:{len(block['successors'])}"
-        for block in basic_blocks(ida_funcs.get_func(start))
+        for block in basic_blocks(get_analysis_func(start))
     )
     return {
         **function,
-        "digest": digest.hexdigest() if instructions else "",
+        "digest": digest.hexdigest() if complete and instructions else "",
+        "digest_complete": complete and bool(instructions),
+        "code_bytes": code_bytes if complete else None,
         "instructions": dict(instructions), "flow": dict(flow),
         "constants": sorted(values), "strings": sorted(strings), "globals": sorted(globals_used),
         "callees": sorted({callee["name"] for callee in callees_at(start)}),

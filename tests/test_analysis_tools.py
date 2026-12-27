@@ -77,7 +77,7 @@ def test_cfg_emits_internal_block_ids_and_addresses(monkeypatch):
     entry.succs = lambda: [exit_block]
     func = SimpleNamespace(start_ea=0x1000)
     description = {"address": "0x1000", "name": "main", "size": "0x14"}
-    monkeypatch.setattr(control_flow, "get_func_or_raise", lambda _target: func)
+    monkeypatch.setattr(control_flow, "get_analysis_func", lambda _target: func)
     monkeypatch.setattr(control_flow, "get_function", lambda _ea: description)
     monkeypatch.setattr(control_flow.ida_gdl, "FC_NOEXT", 2, raising=False)
 
@@ -98,7 +98,7 @@ def test_cfg_emits_internal_block_ids_and_addresses(monkeypatch):
 def test_rebuild_validates_existing_and_new_instruction_boundaries(monkeypatch):
     start, end = 0x1000, 0x1004
     sequence = []
-    monkeypatch.setattr(analysis, "read_exact", lambda _start, _size: b"data")
+    monkeypatch.setattr(analysis, "read_instruction", lambda _start, _size: b"data")
     monkeypatch.setattr(analysis.ida_undo, "create_undo_point", lambda _name: True)
     monkeypatch.setattr(analysis.ida_undo, "perform_undo", lambda: True)
     monkeypatch.setattr(analysis.ida_bytes, "get_item_size", lambda _ea: 2)

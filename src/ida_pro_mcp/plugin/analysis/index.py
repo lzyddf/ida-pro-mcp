@@ -134,11 +134,10 @@ def index_status() -> dict:
 def get_index(*, rebuild: bool = False) -> FunctionIndex:
     global _current
     if rebuild or _current is None:
-        import ida_funcs
-
+        from ..entries import function_count, function_start
         from .profiles import profile
 
-        rows = (profile(ida_funcs.getn_func(i).start_ea) for i in range(ida_funcs.get_func_qty()))
+        rows = (profile(function_start(i)) for i in range(function_count()))
         new = FunctionIndex(rows)
         invalidate_index()
         _current = new

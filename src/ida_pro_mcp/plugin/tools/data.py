@@ -9,6 +9,7 @@ import ida_nalt
 import ida_typeinf
 import idaapi
 
+from .. import entries
 from ..doc import Doc
 from ..errors import IDAError, IDAErrorKind
 from ..format import format_bytes, format_ea, parse_ea
@@ -59,6 +60,11 @@ def _read_typed_global(ea: int) -> str:
                 )
             return f'"{raw.decode("utf-8", errors="replace").strip()}"'
     else:
+        # On small embedded ABIs, IDA may infer only the first load's width
+        # (or no item at all) for a named multi-byte ELF object.
+        symbol_size = entries.object_size(ea)
+        if symbol_size:
+            return _read_any_size(ea, symbol_size)
         flags = ida_bytes.get_flags(ea)
         if not (ida_bytes.is_data(flags) and ida_bytes.has_any_name(flags)):
             raise IDAError(

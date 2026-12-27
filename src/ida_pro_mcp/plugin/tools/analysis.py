@@ -14,7 +14,7 @@ from ..doc import Doc
 from ..errors import IDAError, IDAErrorKind, ensure_ok
 from ..format import format_ea, parse_ea
 from ..ida_sync import idawrite
-from ..memory import read_exact
+from ..memory import read_instruction
 from ..models import RangeAnalysisResult
 from ..ranges import validate_range
 from ..registry import jsonrpc, unsafe
@@ -33,7 +33,7 @@ def _validate_code_rebuild(start: int, end: int) -> list[tuple[int, int]]:
                 IDAErrorKind.INVALID_INPUT,
             )
 
-    read_exact(start, end - start)
+    read_instruction(start, end - start)
     expected = []
     ea = start
     while ea < end:

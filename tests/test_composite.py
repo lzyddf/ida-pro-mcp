@@ -19,7 +19,7 @@ def test_batch_preserves_order_and_missing_items(monkeypatch):
             raise IDAError("unknown function")
         return SimpleNamespace(start_ea=int(name))
 
-    monkeypatch.setattr(evidence, "get_func_or_raise", resolve)
+    monkeypatch.setattr(evidence, "get_analysis_func", resolve)
     monkeypatch.setattr(evidence, "get_function", _function)
     monkeypatch.setattr(ida_sync.idaapi, "execute_sync", lambda run, flags: run())
     rows = rpc_registry.dispatch("lookup_functions", {"queries": ["1", "missing", "1"]})
@@ -32,7 +32,7 @@ def test_analysis_retains_available_sections_on_decompiler_error(monkeypatch):
         raise IDAError("no decompiler")
 
     monkeypatch.setattr(ida_sync.idaapi, "execute_sync", lambda run, flags: run())
-    monkeypatch.setattr(composite, "get_func_or_raise", lambda _: SimpleNamespace(start_ea=1))
+    monkeypatch.setattr(composite, "get_analysis_func", lambda _: SimpleNamespace(start_ea=1))
     monkeypatch.setattr(composite, "get_function", _function)
     monkeypatch.setattr(composite, "pseudocode", unavailable)
     monkeypatch.setattr(composite, "callers_at", lambda ea: [_function(2)])

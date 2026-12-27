@@ -27,7 +27,7 @@ def test_function_payload_uses_canonical_start_address(monkeypatch):
 def test_get_callers_deduplicates_by_canonical_function(monkeypatch):
     monkeypatch.setattr(
         functions,
-        "get_func_or_raise",
+        "get_analysis_func",
         lambda _target: SimpleNamespace(start_ea=0x401000),
     )
     monkeypatch.setattr(
@@ -36,6 +36,7 @@ def test_get_callers_deduplicates_by_canonical_function(monkeypatch):
         lambda target, _flow: [0x402005, 0x403000, 0x402020] if target == 0x401000 else [],
         raising=False,
     )
+    monkeypatch.setattr(functions.idautils, "FuncItems", lambda _: [])
     caller = {"address": "0x402000", "name": "caller", "size": "0x40"}
     jump = {"address": "0x403000", "name": "jump", "size": "0x4"}
     functions_by_ea = {0x402005: caller, 0x402020: caller, 0x403000: jump}
@@ -55,7 +56,7 @@ def test_get_callees_uses_processor_call_detection(monkeypatch):
     call = [register, direct]
     jump = [SimpleNamespace(type=2, addr=0x403000)]
     instructions = {start: call, start + 4: jump, start + 8: [register], start + 12: call}
-    monkeypatch.setattr(functions, "get_func_or_raise", lambda _target: SimpleNamespace(start_ea=start))
+    monkeypatch.setattr(functions, "get_analysis_func", lambda _target: SimpleNamespace(start_ea=start))
     monkeypatch.setattr(functions.idautils, "FuncItems", lambda _start: instructions, raising=False)
     monkeypatch.setattr(functions.ida_bytes, "get_flags", lambda _ea: 1, raising=False)
     monkeypatch.setattr(functions.ida_bytes, "is_code", bool, raising=False)

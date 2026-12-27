@@ -9,6 +9,7 @@ import ida_typeinf
 import idaapi
 import idautils
 
+from .. import entries
 from ..caches import cached_rows
 from ..format import format_ea
 from ..ida_sync import idaread
@@ -65,7 +66,7 @@ def global_rows() -> list[Global]:
     return [
         Global(address=format_ea(addr), name=name)
         for addr, name in idautils.Names()
-        if not idaapi.get_func(addr)
+        if not idaapi.get_func(addr) and not entries.symbol_range(addr)
     ]
 
 

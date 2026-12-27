@@ -2,9 +2,8 @@
 
 Centralises the ``ida_bytes.get_byte / get_word / get_dword / get_qword``
 dispatch table so callers don't need to know which width maps to which
-function. Native pointer width detection lives here too -- it depends on
-``ida_ida.inf_is_64bit`` which only exists inside IDA, so isolating it keeps
-the surface importable by stubs.
+function. Instruction lengths use processor address units.
+Structure members are read with their declared pointer storage size.
 """
 from __future__ import annotations
 
@@ -13,8 +12,10 @@ from collections.abc import Callable
 
 import ida_bytes
 import ida_ida
+import ida_typeinf
 import idautils
 
+from . import entries
 from .errors import IDAError, IDAErrorKind
 from .format import format_ea
 from .ranges import validate_range
@@ -45,6 +46,18 @@ def read_exact(ea: int, size: int) -> bytes:
     return raw
 
 
+def read_instruction(ea: int, units: int) -> bytes:
+    """Read an instruction whose IDA length is in processor address units.
+
+    An AVR program word occupies one EA and two octets. The IDA byte-buffer
+    API takes an octet count and preserves the processor's storage order.
+    """
+    width = ida_bytes.bytesize(ea)
+    if units <= 0 or width <= 0 or (width > 1 and ida_bytes.bytesize(ea + units - 1) != width):
+        raise IDAError(f"Invalid instruction extent at {format_ea(ea)}", IDAErrorKind.INVALID_INPUT)
+    return read_exact(ea, units * width)
+
+
 def read_fixed_int(ea: int, size: int) -> int | None:
     """Read a 1/2/4/8-byte unsigned integer at *ea*, or ``None`` for other sizes."""
     reader = _FIXED_SIZE_READERS.get(size)
@@ -54,16 +67,31 @@ def read_fixed_int(ea: int, size: int) -> int | None:
     return reader(ea)
 
 
-def native_pointer_size() -> int:
-    """Return 8 for 64-bit IDBs, 4 otherwise."""
+def configured_pointer_size() -> int:
+    """Return the IDA compiler model's default data pointer size."""
+    pointer = ida_typeinf.tinfo_t()
+    if pointer.create_ptr(ida_typeinf.tinfo_t(ida_typeinf.BT_VOID)):
+        size = pointer.get_size()
+        if 0 < size <= 16:
+            return size
+    if ida_ida.inf_is_16bit():
+        return 2
     return 8 if ida_ida.inf_is_64bit() else 4
 
 
-def read_pointer(ea: int) -> int:
-    """Read a native-width pointer at *ea*."""
-    size = native_pointer_size()
-    read_exact(ea, size)
-    return _FIXED_SIZE_READERS[size](ea)
+def native_pointer_size() -> int:
+    """Honor an explicit ELF data model when IDA uses a generic compiler."""
+    bits = entries.data_pointer_bits()
+    return bits // 8 if bits else configured_pointer_size()
+
+
+def read_pointer(ea: int, size: int | None = None) -> int:
+    """Read exactly the declared pointer width, including non-power-of-two far pointers."""
+    if size is None:
+        size = native_pointer_size()
+    if not 0 < size <= 16:
+        raise IDAError(f"Invalid pointer width: {size}", IDAErrorKind.INVALID_INPUT)
+    return int.from_bytes(read_exact(ea, size), "big" if ida_ida.inf_is_be() else "little")
 
 
 def get_image_size() -> int:

@@ -52,7 +52,7 @@ if _PACKAGE_ROOT and _PACKAGE_ROOT not in sys.path:
 import ida_pro
 import idc
 
-from ida_pro_mcp.plugin import idb_hooks, rpc_registry, session
+from ida_pro_mcp.plugin import entries, idb_hooks, rpc_registry, session
 from ida_pro_mcp.plugin.http_server import Server
 from ida_pro_mcp.plugin.tools import load_tools
 from ida_pro_mcp.spawner import kill_switch
@@ -221,6 +221,7 @@ def main(argv: list[str] | None = None) -> None:
     if "IDA_MCP_ALLOWED_METHODS" in os.environ:
         rpc_registry.allowed_methods = frozenset(os.environ["IDA_MCP_ALLOWED_METHODS"].split(","))
     _wait_for_analysis()
+    entries.initialize()
 
     try:
         server = _bind_server()
