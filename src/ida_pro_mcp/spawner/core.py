@@ -29,10 +29,17 @@ from pathlib import Path
 
 from ..plugin import session
 from ..plugin.session import SessionInfo
-from . import kill_switch
+from . import analysis_copy, kill_switch
 from .coordination import Leases, check_input, session_lock
 from .diagnostics import startup_warnings
-from .idb_artifacts import artifacts, check_database_lock, database_base, fresh_import, recover_import
+from .idb_artifacts import (
+    artifacts,
+    check_database_lock,
+    database_base,
+    existing_database,
+    fresh_import,
+    recover_import,
+)
 from .locator import locate_idat
 from .process_env import build_spawn_env, hard_kill_signal, spawn_cwd_for
 
@@ -140,6 +147,8 @@ class Spawner:
         *,
         fresh: bool = False,
         timeout: float | None = None,
+        eh_enabled: bool | None = None,
+        database: str | os.PathLike[str] | None = None,
     ) -> OpenResult:
         """Spawn (or reuse) a headless IDA for *path* and return when ready.
 
@@ -153,8 +162,32 @@ class Spawner:
         publish its sidecar (or fail), then takes the reuse path. This
         closes the otherwise unavoidable check-then-spawn TOCTOU window.
         """
-        self._reap_finished()
         timeout_s = timeout if timeout is not None else self._startup_timeout
+        if eh_enabled is None:
+            if database is not None:
+                raise ValueError("Specify the expected EH mode when loading a database copy")
+            return self._open(path, fresh, timeout_s)
+        if fresh:
+            raise ValueError("An isolated analysis cannot replace the source database")
+        started = time.monotonic()
+        workspace = analysis_copy.prepare(
+            session.normalize_input_file(path), eh_enabled, locate_idat(), self._spawn_env(), timeout_s,
+            session.normalize_input_file(database) if database is not None else None,
+        )
+        try:
+            remaining = timeout_s - (time.monotonic() - started)
+            if remaining <= 0:
+                raise TimeoutError("Analysis copy preparation exceeded the startup timeout")
+            return self._open(workspace.binary, False, remaining, workspace)
+        except BaseException:
+            workspace.cleanup()
+            raise
+
+    def _open(
+        self, path: str | os.PathLike[str], fresh: bool, timeout_s: float,
+        workspace: analysis_copy.AnalysisCopy | None = None,
+    ) -> OpenResult:
+        self._reap_finished()
         deadline = time.monotonic() + timeout_s
         binary = session.normalize_input_file(path)
         if not binary.is_file():
@@ -199,10 +232,20 @@ class Spawner:
                 "-A",
                 f"-S{script_arg}",
                 f"-L{ida_log}",
-                str(binary),
+                str(binary if fresh else existing_database(binary)),
             ]
             env = self._spawn_env()
             env.pop("IDA_MCP_AUTH_TOKEN", None)
+            env.pop("IDA_MCP_ANALYSIS_SOURCE", None)
+            env.pop("IDA_MCP_COPY_EH", None)
+            env.pop("IDA_MCP_COPY_INPUT", None)
+            if workspace:
+                env = analysis_copy.private_temp(env, workspace.directory)
+                if workspace.database is None:
+                    argv.insert(2, f"-DANALYSIS2={workspace.af2:#x}")
+                env["IDA_MCP_ANALYSIS_SOURCE"] = str(workspace.source)
+                env["IDA_MCP_COPY_EH"] = "1" if workspace.eh_enabled else "0"
+                env["IDA_MCP_COPY_INPUT"] = str(workspace.binary)
             env["IDA_MCP_RPC_TOKEN"] = secrets.token_urlsafe(32)
             env["IDA_MCP_IDLE_TIMEOUT"] = str(self.idle_timeout)
             env["IDA_MCP_ANALYSIS_TIMEOUT"] = str(max(0, deadline - time.monotonic()))
@@ -246,7 +289,12 @@ class Spawner:
                     raise
             self._handles[info.pid] = proc
             # A different proxy can release the final lease and close our child.
-            threading.Thread(target=proc.wait, name=f"idat-reap-{info.pid}", daemon=True).start()
+            def reap():
+                proc.wait()
+                if workspace:
+                    workspace.cleanup()
+
+            threading.Thread(target=reap, name=f"idat-reap-{info.pid}", daemon=True).start()
             return OpenResult(
                 session=info, log_file=str(ida_log), reused=False,
                 recovery_backup=str(recovery) if recovery else None,

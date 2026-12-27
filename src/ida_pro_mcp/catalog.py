@@ -14,7 +14,7 @@ def annotations(name: str, unsafe: bool) -> ToolAnnotations:
     read = group == "read"
     return ToolAnnotations(
         readOnlyHint=read,
-        destructiveHint=not read and name != "open_file",
+        destructiveHint=not read and name not in {"open_file", "open_macho_analysis", "open_macho_pair"},
         idempotentHint=read or name in {"set_comment", "revert_patches"},
         openWorldHint=False,
     )

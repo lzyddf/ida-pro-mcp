@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from .macho_comparison import comparison_tool
 from .plugin.analysis.similarity import compare
 from .plugin.tools._helpers import paginate
 
@@ -159,4 +160,4 @@ def comparison_tools(dispatch):
             changes.append({"name": name, "change": kind, "left": left.get(name), "right": right.get(name)})
         return dict(paginate(changes, offset, count))
 
-    return [compare_functions, find_similar_functions, compare_binaries, compare_types]
+    return [compare_functions, find_similar_functions, compare_binaries, compare_types, comparison_tool(dispatch)]

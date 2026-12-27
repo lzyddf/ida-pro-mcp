@@ -1,0 +1,80 @@
+[
+  {
+    "name": "uv",
+    "language": "Rust",
+    "source_file": "uv",
+    "sha256": "a0d65a7e47ab5ae2a528e344184ce1ce916f52fe09a8f7cdbdb114dfc77777d2",
+    "size": 46306672,
+    "starts": 44446,
+    "starts_digest": "00e3290c5371f401ef99306d2fe945f7ffd0507065f800e12c6fa57b32cec446",
+    "lsda": 19852,
+    "pads": 172554,
+    "pads_digest": "dc1ba34a42e3665f41bee4c5cc883b74e6a54cb7e53d5590e534588731dfcea9",
+    "sites_digest": "d5086c4a1d34c0e7686454b73b191ebf0a61809c9569cca88319aed6debc0c24"
+  },
+  {
+    "name": "cmake",
+    "language": "C++",
+    "source_file": "cmake",
+    "sha256": "ac1172eecbecdeb1a2100e99e049294becd282a46f81fd575004c72f96de4be8",
+    "size": 13615848,
+    "starts": 20888,
+    "starts_digest": "13cbcbad67e32f84cf33a3fdad6d6222a0e5c287f7eee0003e9b0e86f26756d6",
+    "lsda": 5149,
+    "pads": 41450,
+    "pads_digest": "d457a979ae8688bf99775200e0ff6279739c85643cf5498e5caa3a998b75fdea",
+    "sites_digest": "813444d8a79d7020fb80ebf64ace71a63044a61b3b76eed8e8b1e5c5864ed2ce"
+  },
+  {
+    "name": "rustup",
+    "language": "Rust",
+    "source_file": "rustup",
+    "sha256": "aeb4105778ca1bd3c6b0e75768f581c656633cd51368fa61289b6a71696ac7e1",
+    "size": 11053296,
+    "starts": 10829,
+    "starts_digest": "9ea0771d6d5e42bf8fdc051d249182f3c0ed391101af82540c7d0db95a4f7c7a",
+    "lsda": 3551,
+    "pads": 22241,
+    "pads_digest": "ff1831a59e4319f87470a058eeb208953ca25a0f14946dfbf941113b1a9440ff",
+    "sites_digest": "2cddf0f08163c4ab6465d6c50d0a49256955b7afa72b64afaa7f3d7e827f37c4"
+  },
+  {
+    "name": "clippy-driver",
+    "language": "Rust",
+    "source_file": "clippy-driver",
+    "sha256": "5c769ecd068eed4aeec1265fd8777c4d2227ec1bb4b7775c800ec2961e2b8307",
+    "size": 13213072,
+    "starts": 11653,
+    "starts_digest": "21a0f7a96dffac0c007e39df024f209307f566b8edb367b05ccb247343f36315",
+    "lsda": 3123,
+    "pads": 17427,
+    "pads_digest": "e9ff912d839075fb92896fc0d97cc7abdefa0899c964274d8f183e882d6c1871",
+    "sites_digest": "8025c60f1ae29771473d474a9530e39f17cb22760392c907ea2716e07d747399"
+  },
+  {
+    "name": "libassimp.dylib",
+    "language": "C++",
+    "source_file": "libassimp.6.0.5.dylib",
+    "sha256": "da753af9482cb515ff60dfc6845e2ec516433a1ddc0c3dd8d4ab135a5a435cd5",
+    "size": 9905136,
+    "starts": 16615,
+    "starts_digest": "715d453b0816198c3297a9e335dedc5bdc369fc03b8eb4cd7d53c0cfed79d588",
+    "lsda": 4717,
+    "pads": 19115,
+    "pads_digest": "9cddf3e54047b05a32b52e1a7555ec7dc35b41989306be7e1db2e9dbaf488327",
+    "sites_digest": "c5eabcebf250486f8e1dc51b18227e373d1a22822d0e57c87835fdeeb0a02e95"
+  },
+  {
+    "name": "libprotoc.dylib",
+    "language": "C++",
+    "source_file": "libprotoc.35.1.0.dylib",
+    "sha256": "f9d9b872bb0219667260506241772f82b6ba7ac5acb6bb752ab19b78a040514f",
+    "size": 6484368,
+    "starts": 9153,
+    "starts_digest": "8f983774784caf7690155640c7907b657971830a1b919699f02b7fa5fda3ca0b",
+    "lsda": 2094,
+    "pads": 11996,
+    "pads_digest": "70c647af40fc6ae9b384944fb73c1929ed46e2059d4150aba46d81cbdf228eb5",
+    "sites_digest": "0a1c37c31abe6229b9a29e4d7442bf0f34bd09b564de7dd48b414fa09d5d8bc6"
+  }
+]

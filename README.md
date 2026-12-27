@@ -57,6 +57,7 @@ ida-pro-mcp-headless config --ida-home "/path/to/IDA"
 | --- | --- |
 | 完整安装指南（各平台、IDA-Python 引导、客户端配置位置） | [docs/installation.md](docs/installation.md) |
 | 使用：多会话、可用工具 | [docs/usage.md](docs/usage.md) |
+| Mach-O 函数边界、异常落点与双库对照 | [docs/macho.md](docs/macho.md) |
 | 从另一台主机通过网络驱动 IDA | [docs/remote-access.md](docs/remote-access.md) |
 | 作为后台服务运行（Windows 计划任务） | [docs/service.md](docs/service.md) |
 | 验证连接、常见故障与日志 | [docs/troubleshooting.md](docs/troubleshooting.md) |

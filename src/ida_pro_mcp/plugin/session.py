@@ -130,12 +130,17 @@ class SessionInfo:
 
     rpc_token: str | None = field(default=None, repr=False)
     idle_timeout: float = 0
+    analysis_source: str | None = None
+    eh_enabled: bool | None = None
 
     def to_dict(self) -> dict[str, object]:
         public = asdict(self)
         public.pop("rpc_token")
         if not self.idle_timeout:
             public.pop("idle_timeout")
+        if self.analysis_source is None:
+            public.pop("analysis_source")
+            public.pop("eh_enabled")
         return public
 
     @classmethod
@@ -144,6 +149,8 @@ class SessionInfo:
             session_id=str(data["session_id"]),
             rpc_token=str(data["rpc_token"]) if data.get("rpc_token") else None,
             idle_timeout=float(data.get("idle_timeout", 0)),
+            analysis_source=str(data["analysis_source"]) if data.get("analysis_source") else None,
+            eh_enabled=data.get("eh_enabled") if isinstance(data.get("eh_enabled"), bool) else None,
             host=str(data["host"]),
             port=int(data["port"]),  # type: ignore[arg-type]
             pid=int(data["pid"]),  # type: ignore[arg-type]
@@ -276,6 +283,8 @@ def make_info(
     created_at: float | None = None,
     rpc_token: str | None = None,
     idle_timeout: float = 0,
+    analysis_source: str | None = None,
+    eh_enabled: bool | None = None,
 ) -> SessionInfo:
     """Convenience constructor that fills in ``created_at`` if missing."""
     return SessionInfo(
@@ -288,4 +297,6 @@ def make_info(
         created_at=time.time() if created_at is None else created_at,
         rpc_token=rpc_token,
         idle_timeout=idle_timeout,
+        analysis_source=analysis_source,
+        eh_enabled=eh_enabled,
     )

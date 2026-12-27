@@ -113,6 +113,12 @@ def test_large_binary(tmp_path, sample):
     stats = Measurement(sample)
     binary = tmp_path / sample.name
     shutil.copyfile(sample, binary)
+    startup = "open_cold"
+    if directory := os.environ.get("IDA_PRO_MCP_LARGE_DATABASES"):
+        saved = Path(directory) / sample.name / (sample.name + ".i64")
+        if saved.is_file():
+            shutil.copyfile(saved, Path(str(binary) + ".i64"))
+            startup = "open_existing"
     spawner = Spawner(startup_timeout=1800)
     registry = SessionRegistry(timeout=900)
     app = build_mcp_server(registry, include_unsafe=True, spawner=spawner)
@@ -121,9 +127,9 @@ def test_large_binary(tmp_path, sample):
     info = result.session
     try:
         assert not result.reused
-        stats.mark("open_cold", t)
+        stats.mark(startup, t)
         stats.result["warnings"] = result.warnings
-        stats.memory["open_cold"] = memory_mib(info.pid)
+        stats.memory[startup] = memory_mib(info.pid)
         asyncio.run(exercise(app, info.session_id, info.pid, stats))
     finally:
         assert spawner.close(info.session_id, timeout=60)

@@ -49,6 +49,7 @@ _PACKAGE_ROOT = os.environ.get("IDA_PRO_MCP_PACKAGE_ROOT")
 if _PACKAGE_ROOT and _PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, _PACKAGE_ROOT)
 
+import ida_ida
 import ida_pro
 import idc
 
@@ -56,6 +57,7 @@ from ida_pro_mcp.plugin import entries, idb_hooks, rpc_registry, session
 from ida_pro_mcp.plugin.http_server import Server
 from ida_pro_mcp.plugin.readiness import wait_for_analysis
 from ida_pro_mcp.plugin.tools import load_tools
+from ida_pro_mcp.policy import group_for
 from ida_pro_mcp.spawner import kill_switch
 from ida_pro_mcp.spawner.coordination import idle_expired
 
@@ -172,7 +174,7 @@ def _build_session_info(session_id: str, port: int) -> session.SessionInfo:
     than an empty sidecar that then makes the proxy's discovery code
     crash on the next dispatch.
     """
-    input_file = idc.get_input_file_path() or ""
+    input_file = os.environ.get("IDA_MCP_COPY_INPUT") or idc.get_input_file_path() or ""
     if not input_file:
         raise _BootstrapError("no input file loaded; cannot publish sidecar")
     idb_path = idc.get_idb_path() or input_file
@@ -181,6 +183,8 @@ def _build_session_info(session_id: str, port: int) -> session.SessionInfo:
         host="127.0.0.1",
         rpc_token=os.environ.get("IDA_MCP_RPC_TOKEN"),
         idle_timeout=float(os.environ.get("IDA_MCP_IDLE_TIMEOUT", 0)),
+        analysis_source=os.environ.get("IDA_MCP_ANALYSIS_SOURCE"),
+        eh_enabled=_copy_eh(),
         port=port,
         pid=os.getpid(),
         idb_path=idb_path,
@@ -215,6 +219,12 @@ def _abort(server: Server | None, message: str) -> None:
     ida_pro.qexit(1)
 
 
+def _copy_eh() -> bool | None:
+    if "IDA_MCP_COPY_EH" not in os.environ:
+        return None
+    return os.environ["IDA_MCP_COPY_EH"] == "1"
+
+
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(idc.ARGV[1:] if argv is None else argv)
     session_id: str = args.session_id
@@ -222,12 +232,32 @@ def main(argv: list[str] | None = None) -> None:
     load_tools()
     if "IDA_MCP_ALLOWED_METHODS" in os.environ:
         rpc_registry.allowed_methods = frozenset(os.environ["IDA_MCP_ALLOWED_METHODS"].split(","))
+    requested = _copy_eh()
+    if requested is not None:
+        allowed = rpc_registry.allowed_methods
+        rpc_registry.allowed_methods = frozenset(
+            name for name in rpc_registry.methods
+            if (allowed is None or name in allowed)
+            and group_for(name, unsafe=rpc_registry.is_unsafe(name)) == "read"
+        )
     try:
         _wait_for_analysis()
     except (RuntimeError, TimeoutError) as exc:
         _abort(None, str(exc))
         return
+    if requested is not None and bool(ida_ida.inf_get_af2() & ida_ida.AF2_DOEH) != requested:
+        _abort(None, "IDA did not apply the requested EH analysis setting")
+        return
     entries.initialize()
+    if requested is not None:
+        from ida_pro_mcp.plugin.errors import IDAError
+        from ida_pro_mcp.plugin.macho.database import snapshot
+
+        try:
+            snapshot()
+        except IDAError as exc:
+            _abort(None, str(exc))
+            return
 
     try:
         server = _bind_server()

@@ -138,6 +138,7 @@ compare_types(left_session="old", right_session="new", name_contains="Header")
 
 ## 架构、入口与反编译状态
 
+- Mach-O 文件可用 `open_macho_analysis(path)` 做默认开启 EH 的只读分析，或用 `open_macho_pair(path)` 同时比较两种设置。两者都在独立副本上工作。入口、异常落点和边界查询见 [Mach-O 只读分析](macho.md)。
 - `get_metadata()` 中的 `address_bits` 和原有 `bitness` 都表示 IDA 地址空间位宽。`pointer_bits` 是目标默认数据指针存储位宽，`ida_pointer_bits` 是 IDA 编译器设置中的宽度。嵌入式 ELF 的数据模型可能与 IDA 默认值不同。结构体字段按声明的指针宽度和字节序读取。
 - `code_byte_bits` 和 `data_byte_bits` 表示代码段及数据段每个地址单元的位数。`abi` 为 IDA 报告的 ABI 名，缺失时返回 `null`。函数 `size` 使用 IDA 地址单元，`get_function_profile` 的 `code_bytes` 统计实际参与摘要的八位字节数。缺失指令时 `digest_complete=false`，同名函数的字节比较可返回 `unknown`。
 - PowerPC64 ELFv2 的 `local_entry` 标明本地入口。函数级查询以全局入口归并，`get_callees` 的 `alternate_targets` 和 `get_xrefs_to` 的 `target` 保留实际调用地址。缺失原始文件、文件摘要不一致或缺少符号表时，仍可使用 IDA 自身的函数信息。

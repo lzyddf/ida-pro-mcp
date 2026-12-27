@@ -38,3 +38,5 @@ Thumbs.db
 *.elf
 /tests/fixtures/large/inputs/
 /tests/fixtures/large/results/
+/tests/fixtures/macho/inputs/
+/tests/fixtures/macho/results/

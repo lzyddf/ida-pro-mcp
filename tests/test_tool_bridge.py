@@ -215,7 +215,9 @@ def test_open_close_registered_with_spawner():
     assert {"check_connection", "list_ida_sessions", "open_file", "close_file"} <= set(names)
     assert "reanalyse_file" not in names
     tools = {tool.name: tool for tool in _list_tools(mcp)}
-    assert list(tools["open_file"].inputSchema["properties"]) == ["path", "startup_timeout"]
+    assert list(tools["open_file"].inputSchema["properties"]) == ["path", "startup_timeout", "eh_enabled"]
+    assert tools["open_macho_analysis"].inputSchema["properties"]["eh_enabled"]["default"] is True
+    assert "open_macho_pair" in names
     assert tools["open_file"].inputSchema["required"] == ["path"]
     assert tools["close_file"].inputSchema.get("required", []) == []
     assert list(tools["close_file"].inputSchema["properties"]) == ["session"]

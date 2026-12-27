@@ -22,6 +22,15 @@ def database_base(path: Path) -> Path:
     return path.with_suffix("") if path.suffix.lower() in PACKED else path
 
 
+def existing_database(binary: Path) -> Path:
+    """Open an unambiguous packed IDB directly, avoiding the batch loader's overwrite prompt."""
+    if binary.suffix.lower() in (*PACKED, *COMPONENTS):
+        return binary
+    candidates = [Path(str(binary) + suffix) for suffix in PACKED]
+    saved = [p for p in candidates if p.is_file() and not p.is_symlink()]
+    return saved[0] if len(saved) == 1 else binary
+
+
 def check_database_lock(binary: Path) -> None:
     """IDA locks its unpacked .id0. Never move a busy database out from under IDA."""
     component = Path(str(database_base(binary)) + ".id0")

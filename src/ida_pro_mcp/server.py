@@ -72,6 +72,6 @@ def build_mcp_server(
     )
     if spawner is not None:
         if "read" in policy.selected:
-            allowed.extend(("_rank_functions", "_type_declarations"))
+            allowed.extend(("_rank_functions", "_type_declarations", "_macho_snapshot"))
         spawner.allowed_methods = frozenset(allowed)
     return mcp

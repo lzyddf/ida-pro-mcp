@@ -13,7 +13,7 @@ CORE = {
 
 
 def group_for(name: str, *, unsafe: bool = False) -> str:
-    if name in {"open_file", "close_file", "save_database"}:
+    if name in {"open_file", "open_macho_analysis", "open_macho_pair", "close_file", "save_database"}:
         return "lifecycle"
     if name == "reanalyse_file":
         return "destructive"

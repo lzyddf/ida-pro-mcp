@@ -44,6 +44,7 @@ from ._schema import apply_param_docs, translate_signature
 from .catalog import annotations as tool_annotations
 from .comparison import comparison_tools
 from .execution import Dispatcher
+from .macho_sessions import open_pair
 from .plugin._typing import resolved_signature
 from .plugin.errors import IDARpcTransportError
 from .plugin.jsonrpc import RemoteJSONRPCError
@@ -184,7 +185,9 @@ def build_open_file(backend: Backend) -> Callable[..., dict[str, Any]] | None:
     if spawner is None:
         return None
 
-    def open_file(path: str, startup_timeout: StartupTimeout = None) -> dict[str, Any]:
+    def open_file(
+        path: str, startup_timeout: StartupTimeout = None, eh_enabled: bool | None = None,
+    ) -> dict[str, Any]:
         """Spawn a headless IDA Pro on *path* and return the new session info.
 
         The proxy locates ``idat`` via the ``IDA_PRO_HOME`` environment
@@ -195,10 +198,51 @@ def build_open_file(backend: Backend) -> Callable[..., dict[str, Any]] | None:
         ----------
         path:
             Absolute path to a binary readable by IDA Pro.
+        eh_enabled:
+            Explicit true or false starts a private read-only Mach-O analysis copy.
+            Omit for the regular persistent database workflow with IDA's default settings.
         """
+        if eh_enabled is not None:
+            return _open_result_payload(spawner.open(path, timeout=startup_timeout, eh_enabled=eh_enabled))
         return _open_result_payload(spawner.open(path, timeout=startup_timeout))
 
     return open_file
+
+
+def build_open_macho_analysis(backend: Backend) -> Callable[..., dict[str, Any]] | None:
+    spawner = backend.spawner
+    if spawner is None:
+        return None
+
+    def open_macho_analysis(
+        path: str, eh_enabled: bool = True, startup_timeout: StartupTimeout = None,
+        database: str | None = None,
+    ) -> dict[str, Any]:
+        """Analyse a read-only copy of a Mach-O input, optionally using a matching saved database. Defaults to EH on."""
+        return _open_result_payload(spawner.open(
+            path, timeout=startup_timeout, eh_enabled=eh_enabled, database=database,
+        ))
+
+    return open_macho_analysis
+
+
+def build_open_macho_pair(backend: Backend) -> Callable[..., dict[str, Any]] | None:
+    spawner = backend.spawner
+    if spawner is None:
+        return None
+
+    def open_macho_pair(
+        path: str, startup_timeout: StartupTimeout = None,
+        enabled_database: str | None = None, disabled_database: str | None = None,
+    ) -> dict[str, Any]:
+        """Open two private read-only copies, EH on and off, and compare boundaries. Close both when finished."""
+        left, right, comparison = open_pair(
+            spawner, backend.dispatch, path, startup_timeout, enabled_database, disabled_database,
+        )
+        return {"enabled": _open_result_payload(left), "disabled": _open_result_payload(right),
+                "comparison": comparison}
+
+    return open_macho_pair
 
 
 def build_reanalyse_file(backend: Backend) -> Callable[..., dict[str, Any]] | None:
@@ -277,6 +321,8 @@ LOCAL_TOOL_SPECS: tuple[LocalToolSpec, ...] = (
     LocalToolSpec(build_list_ida_sessions),
     LocalToolSpec(build_convert_number),
     LocalToolSpec(build_open_file),
+    LocalToolSpec(build_open_macho_analysis),
+    LocalToolSpec(build_open_macho_pair),
     LocalToolSpec(build_close_file),
     LocalToolSpec(build_reanalyse_file, unsafe=True),
 )
@@ -401,6 +447,8 @@ def register_local_tools(
             continue
         func = spec.builder(backend)
         if func is None or not policy.allows(func.__name__, unsafe=spec.unsafe):
+            continue
+        if func.__name__ == "open_macho_pair" and "read" not in policy.selected:
             continue
         catalog = getattr(mcp, "catalog", None)
         if catalog:
