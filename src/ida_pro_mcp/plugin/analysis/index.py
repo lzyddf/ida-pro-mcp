@@ -25,6 +25,8 @@ class FunctionIndex:
         self.invalidated = False
         self.db = sqlite3.connect(":memory:")
         self.db.row_factory = sqlite3.Row
+        # SQLite's built-in lower() handles ASCII only.
+        self.db.create_function("casefold", 1, str.casefold, deterministic=True)
         self.count = self.processed = 0
         try:
             self.db.executescript("""
@@ -126,8 +128,8 @@ class FunctionIndex:
         conditions = ["size >= ?"]
         args = [min_size]
         if name_contains:
-            conditions.append("instr(lower(name),lower(?)) > 0")
-            args.append(name_contains)
+            conditions.append("instr(casefold(name),?) > 0")
+            args.append(name_contains.casefold())
         if max_size is not None:
             conditions.append("size <= ?")
             args.append(max_size)
@@ -135,9 +137,9 @@ class FunctionIndex:
             conditions.append("strings > 0" if has_strings else "strings = 0")
         if string_contains:
             conditions.append(
-                "address IN (SELECT address FROM refs WHERE kind='string' AND instr(lower(value),lower(?))>0)"
+                "address IN (SELECT address FROM refs WHERE kind='string' AND instr(casefold(value),?)>0)"
             )
-            args.append(string_contains)
+            args.append(string_contains.casefold())
         for name in dict.fromkeys(calls_all or []):
             conditions.append("address IN (SELECT address FROM refs WHERE kind='call' AND value=?)")
             args.append(name)
@@ -148,7 +150,7 @@ class FunctionIndex:
             args.extend([*kinds, global_name])
 
         where = " AND ".join(conditions)
-        total = self.count if len(args) == 1 and not min_size and has_strings is None else self.db.execute(
+        total = self.count if len(conditions) == 1 and not min_size else self.db.execute(
             f"SELECT count(*) FROM functions WHERE {where}", args
         ).fetchone()[0]
         order = _SORTS[sort_by] + (" DESC" if descending else " ASC")

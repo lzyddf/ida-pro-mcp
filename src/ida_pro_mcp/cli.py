@@ -442,7 +442,7 @@ def _cmd_service(args: argparse.Namespace) -> None:
             print(json.dumps(service_status(), indent=2, default=str))
         else:  # pragma: no cover -- argparse choices guard this
             raise SystemExit(f"unknown service action: {action!r}")
-    except (ServiceUnsupportedError, IdatNotFoundError, RuntimeError) as exc:
+    except (ServiceUnsupportedError, IdatNotFoundError, RuntimeError, OSError, ValueError) as exc:
         # Friendlier than a raw stack trace; the message itself spells out
         # which platform isn't wired up yet and what the user can do today.
         print(f"error: {exc}", file=sys.stderr)

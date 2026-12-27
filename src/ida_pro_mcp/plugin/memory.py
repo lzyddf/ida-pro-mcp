@@ -67,6 +67,18 @@ def read_fixed_int(ea: int, size: int) -> int | None:
     return reader(ea)
 
 
+def read_bitfield(ea: int, bit_offset: int, bit_size: int) -> int:
+    """Read the unsigned bits within the smallest byte span covering a field."""
+    if not 0 <= bit_offset < 8 or not 1 <= bit_size <= 64:
+        raise IDAError("Invalid bitfield extent", IDAErrorKind.INVALID_INPUT)
+    size = (bit_offset + bit_size + 7) // 8
+    raw = read_exact(ea, size)
+    big_endian = ida_ida.inf_is_be()
+    shift = size * 8 - bit_offset - bit_size if big_endian else bit_offset
+    value = int.from_bytes(raw, "big" if big_endian else "little")
+    return (value >> shift) & ((1 << bit_size) - 1)
+
+
 def configured_pointer_size() -> int:
     """Return the IDA compiler model's default data pointer size."""
     pointer = ida_typeinf.tinfo_t()

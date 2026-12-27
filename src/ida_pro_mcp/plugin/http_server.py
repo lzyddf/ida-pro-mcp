@@ -87,6 +87,8 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
     """Dispatches POST /mcp requests to the registry held by the parent server."""
 
     server: _RPCHTTPServer  # type: ignore[assignment]
+    # One stalled peer would otherwise block all RPCs on IDA's main thread.
+    timeout = 10.0
 
     def _discard_unread_body(self, nbytes: int) -> None:
         """Skip up to *nbytes* of request body already sitting on ``rfile``.
@@ -122,16 +124,22 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
         finally:
             sock.settimeout(old_timeout)
 
-    def _discard_body_best_effort_unknown_len(self) -> None:
-        """Discard when ``Content-Length`` is missing or not parseable.
-
-        We cannot trust the numeric header, so pull up to
-        :data:`_MAX_REQUEST_BYTES` from the wire using short reads with a
-        bounded wait -- enough for legitimate localhost tests (bad
-        ``Content-Length`` + real JSON payload) without deadlocking against
-        a keep-alive peer that is already waiting for our HTTP response.
-        """
-        self._discard_unread_body(_MAX_REQUEST_BYTES)
+    def _read_body(self, size: int) -> bytearray:
+        deadline = time.monotonic() + self.timeout
+        body = bytearray()
+        try:
+            while len(body) < size:
+                budget = deadline - time.monotonic()
+                if budget <= 0:
+                    raise TimeoutError
+                self.connection.settimeout(budget)
+                chunk = self.rfile.read1(min(_READ_DISCARD_CHUNK, size - len(body)))
+                if not chunk:
+                    raise ValueError("Incomplete request body")
+                body.extend(chunk)
+        finally:
+            self.connection.settimeout(self.timeout)
+        return body
 
     def _send_json(self, payload: dict[str, Any]) -> None:
         self.server.last_activity = time.monotonic()
@@ -148,16 +156,16 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         # Reject before parsing any JSON or dispatching. Even on 401, closing
         # with unread request bytes can reset the socket on Windows.
-        raw_length = self.headers.get("Content-Length")
+        lengths = self.headers.get_all("Content-Length", [])
+        raw_length = lengths[0] if len(lengths) == 1 else None
         try:
             content_length = int(raw_length) if raw_length is not None else None
         except ValueError:
             content_length = None
 
         token = self.server.rpc_token
-        if token and not secrets.compare_digest(
-            self.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()
-        ):
+        auth = self.headers.get_all("Authorization", [])
+        if token and (len(auth) != 1 or not secrets.compare_digest(auth[0].encode(), f"Bearer {token}".encode())):
             self.close_connection = True
             self._discard_unread_body(content_length if content_length is not None else _MAX_REQUEST_BYTES)
             self.send_error(401, "Unauthorized")
@@ -172,14 +180,14 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
         # large; defend against all four before allocating a buffer in
         # ``rfile.read``. We map every failure to a JSON-RPC ``Invalid Request``
         # so clients get a structured response instead of a bare HTTP error.
-        if raw_length is None:
-            self._send_jsonrpc_error(JSONRPCErrorCode.INVALID_REQUEST, "Missing Content-Length header")
-            return
-        if content_length is None:
-            self._discard_body_best_effort_unknown_len()
-            self._send_jsonrpc_error(JSONRPCErrorCode.INVALID_REQUEST, "Invalid Content-Length header")
+        if content_length is None or "Transfer-Encoding" in self.headers:
+            self._discard_unread_body(_MAX_REQUEST_BYTES)
+            message = "Invalid Content-Length header" if lengths else "Missing Content-Length header"
+            self._send_jsonrpc_error(JSONRPCErrorCode.INVALID_REQUEST, message)
             return
         if content_length <= 0:
+            if content_length < 0:
+                self._discard_unread_body(_MAX_REQUEST_BYTES)
             self._send_jsonrpc_error(JSONRPCErrorCode.PARSE_ERROR, "Parse error: missing request body")
             return
         if content_length > _MAX_REQUEST_BYTES:
@@ -191,15 +199,20 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
             return
 
         try:
-            request = json.loads(self.rfile.read(content_length))
-        except json.JSONDecodeError:
+            request = json.loads(self._read_body(content_length))
+        except TimeoutError:
+            self.close_connection = True
+            self._send_jsonrpc_error(JSONRPCErrorCode.INVALID_REQUEST, "Request body timed out")
+            return
+        except (ValueError, RecursionError):
             self._send_jsonrpc_error(JSONRPCErrorCode.PARSE_ERROR, "Parse error: invalid JSON")
             return
 
-        request_id = request.get("id") if isinstance(request, dict) else None
+        request_id = None
 
         try:
             envelope = validate_request_envelope(request)
+            request_id = envelope.get("id")
             result = self.server.registry.dispatch(envelope["method"], envelope.get("params", {}))
             self._send_json(make_success_response(result, request_id))
         except JSONRPCError as e:

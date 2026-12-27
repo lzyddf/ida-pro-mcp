@@ -84,6 +84,14 @@ class TestResolveAuto:
 
 
 class TestCacheBehavior:
+    def test_listing_evicts_closed_clients(self):
+        info = _publish("ephemeral", port=9876)
+        registry = SessionRegistry()
+        registry.resolve(info.session_id)
+        session.remove(info.session_id)
+        assert registry.list_sessions() == []
+        assert not registry._clients
+
     def test_same_session_returns_same_client(self):
         _publish("alpha-aaaaaaaa", port=1111)
         registry = SessionRegistry()

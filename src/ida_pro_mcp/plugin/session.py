@@ -26,6 +26,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -65,7 +66,7 @@ _SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
 def _slug(text: str) -> str:
     cleaned = _SLUG_RE.sub("-", text).strip("-")
-    return cleaned or "ida"
+    return cleaned[:200] or "ida"  # Leave room for the digest, temporary suffix and log names.
 
 
 def normalize_input_file(path: str | os.PathLike[str]) -> Path:
@@ -145,18 +146,34 @@ class SessionInfo:
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> SessionInfo:
+        if not isinstance(data, dict):
+            raise ValueError("Expected a session object")
+        for field_name in ("session_id", "host", "idb_path", "input_file"):
+            value = data[field_name]
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"Invalid session field {field_name}")
+        for field_name in ("port", "pid"):
+            if type(data[field_name]) not in (int, str):
+                raise ValueError(f"Invalid session field {field_name}")
+        port, pid = int(data["port"]), int(data["pid"])
+        created_at = float(data["created_at"])
+        idle_timeout = float(data.get("idle_timeout", 0))
+        if not 1 <= port <= 65535 or not 1 <= pid <= 0xFFFFFFFF:
+            raise ValueError("Invalid worker address or PID")
+        if not math.isfinite(created_at) or not math.isfinite(idle_timeout) or idle_timeout < 0:
+            raise ValueError("Invalid session timestamp or timeout")
         return cls(
             session_id=str(data["session_id"]),
             rpc_token=str(data["rpc_token"]) if data.get("rpc_token") else None,
-            idle_timeout=float(data.get("idle_timeout", 0)),
+            idle_timeout=idle_timeout,
             analysis_source=str(data["analysis_source"]) if data.get("analysis_source") else None,
             eh_enabled=data.get("eh_enabled") if isinstance(data.get("eh_enabled"), bool) else None,
             host=str(data["host"]),
-            port=int(data["port"]),  # type: ignore[arg-type]
-            pid=int(data["pid"]),  # type: ignore[arg-type]
+            port=port,
+            pid=pid,
             idb_path=str(data["idb_path"]),
             input_file=str(data["input_file"]),
-            created_at=float(data["created_at"]),  # type: ignore[arg-type]
+            created_at=created_at,
         )
 
 
@@ -209,67 +226,53 @@ def get(session_id: str) -> SessionInfo | None:
     running. Stale files (writer crashed) return ``None``; callers that
     want the raw payload should read the file directly.
     """
-    path = _sidecar_path(session_id)
-    info = _load(path)
-    if info is None:
-        return None
-    if not is_pid_alive(info.pid):
-        # Best-effort GC -- next ``list_all`` won't have to filter it again.
-        remove(session_id)
-        return None
-    return info
+    return _read_live(_sidecar_path(session_id))
 
 
 def list_all() -> list[SessionInfo]:
-    """Return every live session known on disk, sorted by ``created_at``.
-
-    Sidecar files whose JSON is malformed or whose PID is no longer
-    alive are silently dropped (and removed) so callers can iterate
-    without writing their own GC.
-    """
-    live: list[SessionInfo] = []
-    for path in _iter_sidecars():
-        info = _load(path)
-        if info is None:
-            _drop_stale(path)
-            continue
-        if not is_pid_alive(info.pid):
-            _drop_stale(path)
-            continue
-        live.append(info)
-    live.sort(key=lambda s: s.created_at)
-    return live
+    """Return live sessions in creation order, ignoring unreadable files."""
+    live = [info for path in _iter_sidecars() if (info := _read_live(path)) is not None]
+    return sorted(live, key=lambda info: info.created_at)
 
 
 def _iter_sidecars() -> Iterator[Path]:
     try:
-        children = sessions_dir().iterdir()
+        for child in sessions_dir().iterdir():
+            if child.suffix == ".json" and child.is_file() and not child.is_symlink():
+                yield child
     except FileNotFoundError:
-        return iter(())
-    return (child for child in children if child.suffix == ".json" and child.is_file())
+        return
 
 
-def _load(path: Path) -> SessionInfo | None:
+def _read_live(path: Path) -> SessionInfo | None:
     try:
-        raw = path.read_text(encoding="utf-8")
-        data = json.loads(raw)
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.debug("session sidecar %s unreadable: %s", path, exc)
-        return None
-    try:
-        return SessionInfo.from_dict(data)
-    except (KeyError, TypeError, ValueError) as exc:
-        logger.debug("session sidecar %s malformed: %s", path, exc)
+        with path.open("rb") as stream:
+            state = os.fstat(stream.fileno())
+            raw = stream.read()
+    except OSError:
+        # A transient sharing violation does not establish that a worker died.
         return None
 
-
-def _drop_stale(path: Path) -> None:
     try:
-        path.unlink()
+        info = SessionInfo.from_dict(json.loads(raw.decode("utf-8")))
+        if info.session_id != path.stem or _SLUG_RE.search(info.session_id):
+            raise ValueError("Session ID differs from the sidecar filename")
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as exc:
+        logger.debug("Session sidecar %s malformed: %s", path, exc)
+    else:
+        if is_pid_alive(info.pid):
+            return info
+
+    # Another worker may have atomically published a replacement while we
+    # checked the old PID. Never discard a known newer generation.
+    try:
+        if os.path.samestat(state, path.stat(follow_symlinks=False)):
+            path.unlink()
     except FileNotFoundError:
         pass
     except OSError as exc:
-        logger.debug("failed to drop stale sidecar %s: %s", path, exc)
+        logger.debug("Failed to drop stale sidecar %s: %s", path, exc)
+    return None
 
 
 def make_info(

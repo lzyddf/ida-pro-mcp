@@ -26,12 +26,10 @@ rejects it so the mistake surfaces with a clear message rather than an
 obscure metaclass failure.
 
 The fix is to wrap the subclass declaration in a function so the class is
-built only when the function is called (i.e. only inside IDA). Examples:
+built only when the function is called (i.e. only inside IDA). For example:
 
 * :func:`ida_pro_mcp.plugin.idb_hooks.install` -- ``IDB_Hooks`` subclass for
   cache invalidation.
-* :func:`ida_pro_mcp.plugin.tools.rename._build_lvar_type_modifier` --
-  ``user_lvar_modifier_t`` subclass for local-variable retyping.
 """
 from __future__ import annotations
 

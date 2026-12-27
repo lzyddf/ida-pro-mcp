@@ -90,7 +90,12 @@ class SessionRegistry:
 
     def list_sessions(self) -> list[SessionInfo]:
         """Return every live session known on disk."""
-        return list_all()
+        live = list_all()
+        ids = {info.session_id for info in live}
+        with self._lock:
+            for stale in self._clients.keys() - ids:
+                del self._clients[stale]
+        return live
 
     def get_session_info(self, session_id: str) -> SessionInfo | None:
         return get(session_id)
@@ -106,7 +111,7 @@ class SessionRegistry:
         if session_id is not None:
             return self._get_client(session_id)
 
-        sessions = list_all()
+        sessions = self.list_sessions()
         if not sessions:
             raise SessionNotFoundError(None)
         if len(sessions) > 1:

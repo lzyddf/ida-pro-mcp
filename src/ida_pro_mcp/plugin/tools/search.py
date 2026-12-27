@@ -23,9 +23,8 @@ from ..registry import jsonrpc
 def _parse_pattern(pattern: str) -> tuple[bytes, bytes]:
     image = bytearray()
     mask = bytearray()
-    for token in pattern.split():
-        if token == "?":
-            token = "??"
+    for part in pattern.split():
+        token = "??" if part == "?" else part
         if len(token) % 2 or re.fullmatch(r"[0-9a-fA-F?]+", token) is None:
             raise IDAError("Expected hex byte pairs or wildcard pairs in pattern", IDAErrorKind.INVALID_INPUT)
         for index in range(0, len(token), 2):
@@ -47,6 +46,8 @@ def _segment_ranges(start: int, end: int, name: str | None) -> Iterator[tuple[in
         segments = iter((segment,))
 
     for segment in segments:
+        if segment is None:
+            continue
         lo, hi = max(start, segment.start_ea), min(end, segment.end_ea)
         if lo < hi:
             yield lo, hi
@@ -55,17 +56,18 @@ def _segment_ranges(start: int, end: int, name: str | None) -> Iterator[tuple[in
 def _matches(image: bytes, mask: bytes, start: int, end: int, segment: str | None) -> Iterator[int]:
     size = len(image)
     flags = ida_bytes.BIN_SEARCH_FORWARD | ida_bytes.BIN_SEARCH_NOSHOW | ida_bytes.BIN_SEARCH_BITMASK
-    for cursor, stop in _segment_ranges(start, end, segment):
+    for begin, stop in _segment_ranges(start, end, segment):
+        cursor = begin
         while cursor + size <= stop:
             match = ida_bytes.find_bytes(image, cursor, range_end=stop, mask=mask, flags=flags)
-            if match == ida_idaapi.BADADDR or match + size > stop:
+            if match == ida_idaapi.BADADDR or match < cursor or match + size > stop:
                 break
             # A wildcard can match bytes that have no value in the database.
             try:
                 read_exact(match, size)
             except IDAError:
                 cursor = ida_bytes.next_inited(match, stop)
-                if cursor == ida_idaapi.BADADDR:
+                if cursor == ida_idaapi.BADADDR or cursor <= match:
                     break
                 continue
             yield match

@@ -27,7 +27,8 @@ import inspect
 import logging
 import types
 from collections.abc import Callable
-from typing import Any, TypeVar, Union, get_args, get_origin
+from dataclasses import dataclass
+from typing import Annotated, Any, TypeVar, Union, get_args, get_origin
 
 from ._typing import resolved_signature
 from .coerce import CoercionError, coerce
@@ -54,26 +55,42 @@ _ACCEPTED_PARAM_KINDS = frozenset({
 })
 
 
-def _annotation_allows_none(annotation: Any) -> bool:
-    """Return True iff *annotation* declares ``None`` as a legal value.
+def _nullable_result(annotation: Any) -> bool:
+    """Only optional return values have meaningful nulls. Void methods get a marker."""
+    if get_origin(annotation) is Annotated:
+        annotation = get_args(annotation)[0]
+    return get_origin(annotation) in (Union, types.UnionType) and type(None) in get_args(annotation)
 
-    Handles both legacy ``typing.Optional[X]`` / ``typing.Union[X, None]`` and
-    PEP 604 ``X | None`` shapes. A bare ``None`` / ``type(None)`` annotation
-    counts (the function is declared to *only* return ``None``); the void
-    marker still kicks in for those, but the dispatcher treats them as
-    "explicitly nullable" so the caller's intent is preserved.
-    """
-    if annotation is None or annotation is type(None):
-        return True
-    origin = get_origin(annotation)
-    if origin is Union or origin is types.UnionType:
-        return type(None) in get_args(annotation)
-    return False
+
+@dataclass(frozen=True, slots=True)
+class _Parameters:
+    """Resolve the signature once during registration, including defaults and Doc bounds."""
+
+    annotations: dict[str, Any]
+    required: frozenset[str]
+
+    def bind(self, params: Any) -> dict[str, Any]:
+        if not isinstance(params, dict):
+            raise JSONRPCError(JSONRPCErrorCode.INVALID_REQUEST, "Invalid Request: params must be an object")
+        extra = params.keys() - self.annotations.keys()
+        if extra:
+            raise JSONRPCError(
+                JSONRPCErrorCode.INVALID_PARAMS,
+                f"Invalid params: unexpected fields {sorted(extra)}",
+            )
+        missing = self.required - params.keys()
+        if missing:
+            raise JSONRPCError(
+                JSONRPCErrorCode.INVALID_PARAMS,
+                f"Invalid params: missing required fields {sorted(missing)}",
+            )
+        return {key: _validate(key, value, self.annotations[key]) for key, value in params.items()}
 
 
 class RPCRegistry:
     def __init__(self) -> None:
         self.methods: dict[str, Callable[..., Any]] = {}
+        self._parameters: dict[str, _Parameters] = {}
         self.unsafe: set[str] = set()
         self.allowed_methods: frozenset[str] | None = None
         # Methods whose return annotation explicitly permits ``None`` -- their
@@ -97,7 +114,8 @@ class RPCRegistry:
         """
         if func.__name__ in self.methods:
             raise ValueError(f"Duplicate RPC method: {func.__name__}")
-        for param in inspect.signature(func).parameters.values():
+        sig, _ = resolved_signature(func)
+        for param in sig.parameters.values():
             if param.kind not in _ACCEPTED_PARAM_KINDS:
                 raise ValueError(
                     f"RPC method {func.__name__!r} has unsupported parameter "
@@ -105,11 +123,10 @@ class RPCRegistry:
                     "use named parameters only"
                 )
 
-        sig, hints = resolved_signature(func)
         unresolved = [
             name
             for name, param in sig.parameters.items()
-            if isinstance(hints.get(name, param.annotation), str)
+            if isinstance(param.annotation, str)
         ]
         if unresolved:
             raise ValueError(
@@ -120,14 +137,12 @@ class RPCRegistry:
 
         # ``Function | None`` etc. are valid wire values, not "void". Tagging
         # them here keeps the dispatcher branch-free at call time.
-        if "return" in hints and _annotation_allows_none(hints["return"]):
-            # ``-> None`` is the special-case void function: keep the marker
-            # behaviour for those (the type system says no value is produced)
-            # and only opt out for true unions like ``X | None``.
-            origin = get_origin(hints["return"])
-            if origin is Union or origin is types.UnionType:
-                self.nullable_result.add(func.__name__)
-
+        if _nullable_result(sig.return_annotation):
+            self.nullable_result.add(func.__name__)
+        self._parameters[func.__name__] = _Parameters(
+            annotations={name: p.annotation for name, p in sig.parameters.items()},
+            required=frozenset(name for name, p in sig.parameters.items() if p.default is inspect.Parameter.empty),
+        )
         self.methods[func.__name__] = func
         return func
 
@@ -186,49 +201,11 @@ class RPCRegistry:
             raise JSONRPCError(JSONRPCErrorCode.METHOD_NOT_FOUND, f"Method '{method}' not found")
 
         func = self.methods[method]
-        kwargs = self._build_kwargs(func, params)
+        kwargs = self._parameters[method].bind(params)
         result = func(**kwargs)
         if result is None and method not in self.nullable_result:
             return VOID_RESULT_MARKER
         return result
-
-    @staticmethod
-    def _build_kwargs(func: Callable[..., Any], params: Any) -> dict[str, Any]:
-        sig, hints = resolved_signature(func)
-        hints.pop("return", None)
-
-        accepted_params = [
-            (name, p) for name, p in sig.parameters.items()
-            if p.kind in _ACCEPTED_PARAM_KINDS
-        ]
-        param_names = [name for name, _ in accepted_params]
-        required_names = {
-            name for name, p in accepted_params if p.default is inspect.Parameter.empty
-        }
-
-        if isinstance(params, dict):
-            extra = set(params.keys()) - set(param_names)
-            missing = required_names - set(params.keys())
-            if extra:
-                raise JSONRPCError(
-                    JSONRPCErrorCode.INVALID_PARAMS,
-                    f"Invalid params: unexpected fields {sorted(extra)}",
-                )
-            if missing:
-                raise JSONRPCError(
-                    JSONRPCErrorCode.INVALID_PARAMS,
-                    f"Invalid params: missing required fields {sorted(missing)}",
-                )
-            return {
-                name: _validate(name, params[name], hints.get(name))
-                for name in param_names
-                if name in params
-            }
-
-        raise JSONRPCError(
-            JSONRPCErrorCode.INVALID_REQUEST,
-            "Invalid Request: params must be an object",
-        )
 
 
 def _validate(param_name: str, value: Any, annotation: Any) -> Any:

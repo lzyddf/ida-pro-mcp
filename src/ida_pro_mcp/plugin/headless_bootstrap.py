@@ -182,7 +182,7 @@ def _build_session_info(session_id: str, port: int) -> session.SessionInfo:
         session_id=session_id,
         host="127.0.0.1",
         rpc_token=os.environ.get("IDA_MCP_RPC_TOKEN"),
-        idle_timeout=float(os.environ.get("IDA_MCP_IDLE_TIMEOUT", 0)),
+        idle_timeout=float(os.environ.get("IDA_MCP_IDLE_TIMEOUT", "0")),
         analysis_source=os.environ.get("IDA_MCP_ANALYSIS_SOURCE"),
         eh_enabled=_copy_eh(),
         port=port,

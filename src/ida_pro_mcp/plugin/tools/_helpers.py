@@ -42,5 +42,5 @@ def substring_filter(data: list[M], query: str, key: str) -> list[M]:
     """Case-insensitive substring filter on the *key* attribute of each item."""
     if not query:
         return data
-    needle = query.lower()
-    return [item for item in data if needle in str(item[key]).lower()]
+    needle = query.casefold()
+    return [item for item in data if needle in str(item[key]).casefold()]

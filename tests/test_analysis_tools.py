@@ -8,7 +8,7 @@ import pytest
 
 from ida_pro_mcp.plugin import ranges
 from ida_pro_mcp.plugin.errors import IDAError
-from ida_pro_mcp.plugin.tools import analysis, control_flow, search, xrefs
+from ida_pro_mcp.plugin.tools import analysis, control_flow, search, stack, xrefs
 
 _BADADDR = (1 << 64) - 1
 
@@ -16,6 +16,17 @@ _BADADDR = (1 << 64) - 1
 @pytest.fixture(autouse=True)
 def badaddr(monkeypatch):
     monkeypatch.setattr(ranges.ida_idaapi, "BADADDR", _BADADDR, raising=False)
+
+
+@pytest.mark.parametrize("special", [True, False])
+def test_stack_retyping_checks_special_members_and_arguments(monkeypatch, special):
+    member = SimpleNamespace(tid=1, name="item", offset_bytes=16, frame_tif=object())
+    monkeypatch.setattr(stack, "get_func_or_raise", lambda _: object())
+    monkeypatch.setattr(stack, "_resolve_frame_member", lambda *_: member)
+    monkeypatch.setattr(stack.ida_frame, "is_special_frame_member", lambda _: special)
+    monkeypatch.setattr(stack, "_args_region_start", lambda _: 16)
+    with pytest.raises(IDAError, match="refusing to retype"):
+        inspect.unwrap(stack.set_stack_frame_variable_type)("main", "item", "int")
 
 
 def test_outgoing_references_use_destination_and_allow_ordinary_flow(monkeypatch):

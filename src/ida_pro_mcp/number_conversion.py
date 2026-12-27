@@ -5,6 +5,7 @@ from typing import Annotated
 
 from .plugin.doc import Doc
 from .plugin.errors import IDAError, IDAErrorKind
+from .plugin.format import parse_int
 from .plugin.models import ConvertedNumber
 from .plugin.params import ConvertNumberSizeParam
 
@@ -20,12 +21,11 @@ def _minimum_byte_width(value: int) -> int:
 
 def _printable_ascii(raw: bytes) -> str | None:
     """Return *raw* as ASCII iff every non-trailing-null byte is printable."""
-    chars: list[str] = []
-    for byte in raw.rstrip(b"\x00"):
-        if not 32 <= byte <= 126:
-            return None
-        chars.append(chr(byte))
-    return "".join(chars)
+    trimmed = raw.rstrip(b"\x00")
+    if not trimmed.isascii():
+        return None
+    text = trimmed.decode("ascii")
+    return text if text.isprintable() else None
 
 
 def _to_bytes_either_sign(value: int, width: int) -> bytes:
@@ -52,11 +52,7 @@ def convert_number(
     size: ConvertNumberSizeParam = None,
 ) -> ConvertedNumber:
     """Convert an integer literal to decimal, hex, bytes, ASCII and binary forms."""
-    try:
-        value = int(text, 0)
-    except ValueError as exc:
-        raise IDAError(f"Invalid number: {text}", IDAErrorKind.INVALID_INPUT) from exc
-
+    value = parse_int(text)
     width = size if size is not None else _minimum_byte_width(value)
     if width <= 0:
         raise IDAError("size must be greater than zero", IDAErrorKind.INVALID_INPUT)

@@ -163,6 +163,26 @@ class TestContentLengthDefenses:
         finally:
             conn.close()
 
+    @pytest.mark.parametrize("body,code", [
+        (b"\xff", JSONRPCErrorCode.PARSE_ERROR),
+        (b'{"jsonrpc":"2.0","method":[]}', JSONRPCErrorCode.INVALID_REQUEST),
+        (b'{"jsonrpc":"2.0","method":"echo","id":{}}', JSONRPCErrorCode.INVALID_REQUEST),
+    ])
+    def test_malformed_payload_leaves_worker_usable(self, server_with_registry, body, code):
+        client = server_with_registry
+        status, payload = self._post_raw(client.port, {}, body)
+        assert status == 200 and payload["error"]["code"] == code
+        assert client.call("echo", {"message": "next"}) == "hi next"
+
+    def test_incomplete_body_cannot_hold_the_worker(self, monkeypatch, server_with_registry):
+        from ida_pro_mcp.plugin.http_server import JSONRPCRequestHandler
+
+        client = server_with_registry
+        monkeypatch.setattr(JSONRPCRequestHandler, "timeout", 0.25)
+        status, payload = self._post_raw(client.port, {"Content-Length": "32"}, b"{")
+        assert status == 200 and "timed out" in payload["error"]["message"]
+        assert client.call("echo", {"message": "next"}) == "hi next"
+
     def test_non_numeric_content_length_rejected(self, server_with_registry):
         status, payload = self._post_raw(
             server_with_registry.port,

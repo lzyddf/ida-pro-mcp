@@ -163,6 +163,8 @@ class RangeAnalysisResult(TypedDict):
 
 
 class StructureMember(TypedDict):
+    bit_offset: NotRequired[int]
+    bit_size: NotRequired[int]
     name: str
     offset: str
     size: str
@@ -176,6 +178,8 @@ class StructureDefinition(TypedDict):
 
 
 class StructureMemberValue(TypedDict):
+    bit_offset: NotRequired[int]
+    bit_size: NotRequired[int]
     name: str
     offset: str
     type: str

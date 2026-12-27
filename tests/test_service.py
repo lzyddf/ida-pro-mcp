@@ -328,6 +328,38 @@ _FAKE_IDA_HOME = r"C:\Program Files\IDA Professional 9.0"
 
 
 class TestInstall:
+    def test_remote_install_requires_credentials_before_touching_a_task(self, fake_environment, monkeypatch):
+        _, calls = fake_environment
+        monkeypatch.delenv("IDA_MCP_AUTH_TOKEN", raising=False)
+        with pytest.raises(RuntimeError, match="IDA_MCP_AUTH_TOKEN"):
+            _windows.install(transport="sse", host="0.0.0.0", port=9000, unsafe=False, ida_home=_FAKE_IDA_HOME)
+        assert not calls and not _paths._config_path().exists()
+
+    def test_failed_upgrade_recovers_previous_task_and_files(self, fake_environment, monkeypatch):
+        _, calls = fake_environment
+        args = dict(transport="sse", host="127.0.0.1", unsafe=False, ida_home=_FAKE_IDA_HOME)
+        _windows.install(port=1234, **args)
+        paths = (_paths._config_path(), _paths._task_xml_path())
+        before = [path.read_bytes() for path in paths]
+        calls.clear()
+
+        def failed(host, port):
+            raise _health.ServiceStartError("start failed")
+
+        monkeypatch.setattr(_windows, "wait_for_listener", failed)
+        with pytest.raises(_health.ServiceStartError):
+            _windows.install(port=5678, **args)
+        assert [path.read_bytes() for path in paths] == before
+        assert [args[1] for args in calls][-3:] == ["/end", "/create", "/run"]
+
+    @pytest.mark.parametrize("policy", [None, {"groups": []}, {"read_only": "no"}, {"invalid": True}])
+    def test_invalid_policy_is_a_config_error(self, tmp_path, policy):
+        config = tmp_path / "service.json"
+        ServiceSpec(_FAKE_IDA_HOME, "sse", "127.0.0.1", 9000).write(config)
+        config.write_text(json.dumps({**json.loads(config.read_text()), "policy": policy}))
+        with pytest.raises(ValueError):
+            ServiceSpec.read(config)
+
     def test_writes_config_and_windowless_task(self, fake_environment):
         tmp_path, _calls = fake_environment
         info = _windows.install(

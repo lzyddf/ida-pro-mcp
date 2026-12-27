@@ -278,6 +278,19 @@ class TestAnnotatedValidation:
             self._make().dispatch("_page", {"offset": -1})
         assert exc.value.code == JSONRPCErrorCode.INVALID_PARAMS
 
+    def test_registration_caches_resolved_hints_and_preserves_nullable_metadata(self, monkeypatch):
+        from ida_pro_mcp.plugin import registry
+
+        def operation(value: Annotated[int, Doc("number", ge=0)]) -> Annotated[str | None, "result"]:
+            return None
+
+        reg = RPCRegistry()
+        reg.register(operation)
+        monkeypatch.setattr(registry, "resolved_signature", lambda _: pytest.fail("unexpected introspection"))
+        assert reg.dispatch("operation", {"value": "1"}) is None
+        with pytest.raises(JSONRPCError, match="Invalid value"):
+            reg.dispatch("operation", {"value": -1})
+
 
 def _sum_list(values: list[int]) -> int:
     return sum(values)

@@ -50,6 +50,16 @@ def test_similarity_rank_and_evidence(indexed):
     assert len(matches) == 1 and matches[0]["identical_bytes"]
 
 
+def test_unicode_names_and_strings_match_listing_filters():
+    row = _sample(0x100, "Öffnen", "d")
+    row["strings"] = ["Straße"]
+    index = FunctionIndex([row])
+    try:
+        assert index.query(name_contains="öffnen", string_contains="STRASSE")["total"] == 1
+    finally:
+        index.db.close()
+
+
 def test_diff_unique_matches_and_ambiguous_digests():
     left = [_sample(1, "main", "a"), _sample(2, "old", "b"), _sample(3, "x", "c"), _sample(4, "y", "c")]
     right = [_sample(5, "main", "d"), _sample(6, "new", "b"), _sample(7, "z", "c")]

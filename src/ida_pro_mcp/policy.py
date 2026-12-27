@@ -31,6 +31,10 @@ class ToolPolicy:
     groups: str | None = None
 
     def __post_init__(self):
+        if not isinstance(self.read_only, bool):
+            raise ValueError("read_only must be a boolean")
+        if self.groups is not None and not isinstance(self.groups, str):
+            raise ValueError("groups must be a comma-separated string")
         if self.profile not in PROFILES:
             raise ValueError(f"Unknown tool profile {self.profile}")
         if self.groups is not None:

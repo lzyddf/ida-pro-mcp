@@ -70,7 +70,7 @@ class RemoteJSONRPCError(RuntimeError):
         self.data = data
 
 
-def parse_response(payload: dict[str, Any]) -> Any:
+def parse_response(payload: dict[str, Any], *, expected_id: int | None = None) -> Any:
     """Validate a JSON-RPC response payload and return its ``result``.
 
     Raises :class:`RemoteJSONRPCError` for server-reported errors and
@@ -80,12 +80,22 @@ def parse_response(payload: dict[str, Any]) -> Any:
         raise ValueError(f"JSON-RPC response is not an object: {type(payload).__name__}")
     if payload.get("jsonrpc") != JSONRPC_VERSION:
         raise ValueError(f"Unsupported JSON-RPC version: {payload.get('jsonrpc')!r}")
+    if "result" in payload and "error" in payload:
+        raise ValueError("JSON-RPC response contains both 'result' and 'error'")
+    # A request rejected before parsing can have no known ID.
+    if expected_id is not None and ("result" in payload or payload.get("id") is not None):
+        actual = payload.get("id")
+        if type(actual) is not int or actual != expected_id:
+            raise ValueError("JSON-RPC response ID does not match the request")
     if "error" in payload:
         err = payload["error"]
         if not isinstance(err, dict):
             raise ValueError("JSON-RPC error object must be a dict")
+        code = err.get("code", JSONRPCErrorCode.INTERNAL_ERROR)
+        if not isinstance(code, int) or isinstance(code, bool):
+            raise ValueError("JSON-RPC error code must be an integer")
         raise RemoteJSONRPCError(
-            code=int(err.get("code", JSONRPCErrorCode.INTERNAL_ERROR)),
+            code=code,
             message=str(err.get("message", "")),
             data=err.get("data"),
         )
@@ -100,6 +110,8 @@ def validate_request_envelope(payload: Any) -> dict[str, Any]:
         raise JSONRPCError(JSONRPCErrorCode.INVALID_REQUEST, "Invalid Request")
     if payload.get("jsonrpc") != JSONRPC_VERSION:
         raise JSONRPCError(JSONRPCErrorCode.INVALID_REQUEST, "Invalid JSON-RPC version")
-    if "method" not in payload:
-        raise JSONRPCError(JSONRPCErrorCode.INVALID_REQUEST, "Method not specified")
+    if not isinstance(payload.get("method"), str) or not payload["method"]:
+        raise JSONRPCError(JSONRPCErrorCode.INVALID_REQUEST, "Method must be a nonempty string")
+    if type(payload.get("id")) not in (type(None), int, str):
+        raise JSONRPCError(JSONRPCErrorCode.INVALID_REQUEST, "Invalid request ID")
     return payload

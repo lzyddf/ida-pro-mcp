@@ -28,12 +28,10 @@ _NAMED_SIZES: dict[str, int] = {"byte": 1, "word": 2, "dword": 4, "qword": 8}
 def _format_raw_bytes(raw: bytes, output_format: BytesFormat) -> str:
     """Render ``raw`` according to ``output_format``.
 
-    ``hex_spaced`` (default) preserves the historical wire format (one
+    ``hex_spaced`` preserves the historical wire format (one
     ``0xNN`` per byte joined by spaces) so existing clients keep working.
-    ``hex_compact`` is the same payload without the ``0x`` prefixes or
-    spaces -- ~4x more compact, friendlier to LLM token budgets. ``base64``
-    is the densest option for arbitrary binary data and round-trips through
-    JSON without escaping.
+    ``hex_compact`` (default) removes the ``0x`` prefixes and spaces.
+    ``base64`` is the densest option for arbitrary binary data.
     """
     if output_format == "hex_spaced":
         return format_bytes(raw)
@@ -82,6 +80,8 @@ def _read_typed_global(ea: int) -> str:
 
 
 def _read_any_size(ea: int, size: int) -> str:
+    if size <= 0 or size == ida_typeinf.BADSIZE:
+        raise IDAError(f"Unknown size for variable at {format_ea(ea)}", IDAErrorKind.NOT_FOUND)
     value = read_fixed_int(ea, size)
     if value is not None:
         return hex(value)

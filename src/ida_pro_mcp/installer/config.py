@@ -14,7 +14,7 @@ from ..plugin.constants import (
     MCP_SERVER_NAME,
 )
 from ..policy import ToolPolicy
-from ..runtime_args import Transport, build_serve_argv, is_loopback
+from ..runtime_args import Transport, build_serve_argv, endpoint_url, is_loopback
 from ..spawner.locator import IDA_HOME_ENV_VAR, locate_idat_in_home
 from .proxy_python import collect_python_env, get_python_executable
 
@@ -27,15 +27,6 @@ SERVER_ENTRY_PY = PACKAGE_DIR / "__main__.py"
 # or through ``IDA_PRO_HOME`` are validated before user-facing config output;
 # only the deliberate placeholder bypasses validation.
 _IDA_HOME_PLACEHOLDER = "REPLACE_WITH_PATH_TO_IDA_INSTALL_DIR"
-
-# Per-transport URL paths FastMCP exposes when run with HTTP transports.
-# Mirrors :class:`mcp.server.fastmcp.server.Settings` defaults; if FastMCP
-# changes these, regenerated configs would point at 404s without a hint,
-# so we keep a local copy and assert the mapping in tests.
-_HTTP_TRANSPORT_PATHS: dict[str, str] = {
-    "streamable-http": "/mcp",
-    "sse": "/sse",
-}
 
 
 def _resolve_ida_home(explicit: str | None = None) -> tuple[str, bool]:
@@ -96,10 +87,7 @@ def _build_http_config(*, transport: str, host: str, port: int) -> dict[str, Any
     ran ``ida-pro-mcp-headless serve``), not from the client config. That's exactly
     why remote configs have no idat-related field at all.
     """
-    if transport not in _HTTP_TRANSPORT_PATHS:
-        raise ValueError(f"unsupported HTTP transport {transport!r}")
-    address = f"[{host}]" if ":" in host and not host.startswith("[") else host
-    url = f"http://{address}:{port}{_HTTP_TRANSPORT_PATHS[transport]}"
+    url = endpoint_url(transport, host, port)
     config: dict[str, Any] = {
         "url": url,
         "timeout": DEFAULT_TIMEOUT_S,

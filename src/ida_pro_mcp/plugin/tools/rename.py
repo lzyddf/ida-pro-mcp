@@ -4,7 +4,7 @@ from __future__ import annotations
 import ida_hexrays
 import idaapi
 
-from ..decomp import refresh_decompiler_ctext
+from ..decomp import invalidate_decompiler_cache, refresh_decompiler_ctext
 from ..errors import ensure_ok
 from ..format import format_ea
 from ..funcs import get_func_or_raise
@@ -39,7 +39,7 @@ def rename_global_variable(old_name: OldNameParam, new_name: NewNameParam):
         idaapi.set_name(ea, new_name),
         f"Failed to rename global variable {old_name} to {new_name}",
     )
-    refresh_decompiler_ctext(ea)
+    invalidate_decompiler_cache()
 
 
 @jsonrpc

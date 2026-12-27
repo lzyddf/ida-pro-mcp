@@ -37,12 +37,14 @@ def is_pid_alive(pid: int) -> bool:
     process group" on POSIX and ``-1`` is reserved for ``waitpid`` -- in
     both cases callers asking "is this PID alive?" want ``False``).
     """
-    if pid <= 0:
+    if pid <= 0 or pid > 0xFFFFFFFF:
         return False
     if sys.platform == "win32":
         return _pid_alive_windows(pid)
     try:
         os.kill(pid, 0)
+    except OverflowError:
+        return False
     except ProcessLookupError:
         return False
     except PermissionError:
@@ -68,7 +70,14 @@ _kernel32: object | None = None
 def _get_kernel32() -> object:
     global _kernel32
     if _kernel32 is None:
-        _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        api = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        api.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+        api.OpenProcess.restype = ctypes.c_void_p
+        api.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+        api.GetExitCodeProcess.restype = ctypes.c_int
+        api.CloseHandle.argtypes = (ctypes.c_void_p,)
+        api.CloseHandle.restype = ctypes.c_int
+        _kernel32 = api
     return _kernel32
 
 

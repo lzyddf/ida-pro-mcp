@@ -115,7 +115,7 @@ def _args_region_start(frame_tif: ida_typeinf.tinfo_t) -> int:
     return boundary
 
 
-def _check_mutable(member: _ResolvedFrameMember, func: ida_funcs.func_t, name: str, action: str) -> None:
+def _check_mutable(member: _ResolvedFrameMember, action: str) -> None:
     """Reject mutations against frame members that aren't user-managed.
 
     *action* is interpolated into the error message ("refusing to <action>"),
@@ -124,13 +124,13 @@ def _check_mutable(member: _ResolvedFrameMember, func: ida_funcs.func_t, name: s
     """
     if ida_frame.is_special_frame_member(member.tid):
         raise IDAError(
-            f"{name} is a special frame member; refusing to {action}",
+            f"{member.name} is a special frame member; refusing to {action}",
             IDAErrorKind.PERMISSION_DENIED,
         )
     args_start = _args_region_start(member.frame_tif)
     if args_start and member.offset_bytes >= args_start:
         raise IDAError(
-            f"{name} is an argument member; refusing to {action}",
+            f"{member.name} is an argument member; refusing to {action}",
             IDAErrorKind.PERMISSION_DENIED,
         )
 
@@ -145,7 +145,7 @@ def rename_stack_frame_variable(
     """Change the name of a stack variable for an IDA function"""
     func = get_func_or_raise(function)
     member = _resolve_frame_member(func, old_name)
-    _check_mutable(member, func, old_name, "rename")
+    _check_mutable(member, "rename")
 
     sval = ida_frame.soff_to_fpoff(func, member.offset_bytes)
     ensure_ok(
@@ -191,6 +191,7 @@ def set_stack_frame_variable_type(
     """For a given function, set the type of a stack variable"""
     func = get_func_or_raise(function)
     member = _resolve_frame_member(func, variable_name)
+    _check_mutable(member, "retype")
 
     tif = get_type_by_name(type_name)
     ensure_ok(
@@ -209,7 +210,7 @@ def delete_stack_frame_variable(
     """Delete the named stack variable for a given function"""
     func = get_func_or_raise(function)
     member = _resolve_frame_member(func, variable_name)
-    _check_mutable(member, func, variable_name, "delete")
+    _check_mutable(member, "delete")
 
     end = member.offset_bytes + member.size_bytes
     ensure_ok(

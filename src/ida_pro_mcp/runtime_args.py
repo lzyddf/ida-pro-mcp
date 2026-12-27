@@ -19,6 +19,15 @@ VALID_TRANSPORTS: Final[tuple[Transport, ...]] = ("stdio", "streamable-http", "s
 HTTP_TRANSPORTS: Final[tuple[HTTPTransport, ...]] = ("streamable-http", "sse")
 
 
+def endpoint_url(transport: str, host: str, port: int) -> str:
+    """Use the same FastMCP endpoint in generated client and service settings."""
+    if transport not in HTTP_TRANSPORTS:
+        raise ValueError(f"unsupported HTTP transport {transport!r}")
+    address = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    path = "/mcp" if transport == "streamable-http" else "/sse"
+    return f"http://{address}:{port}{path}"
+
+
 def build_serve_argv(
     *,
     transport: Transport = "stdio",

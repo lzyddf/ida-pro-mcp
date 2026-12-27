@@ -27,6 +27,17 @@ def test_instruction_length_uses_address_units(monkeypatch, width, octets):
     assert memory.read_instruction(0x400, 2) == data[:octets]
 
 
+@pytest.mark.parametrize(("big", "value"), [(False, 0x56), (True, 0x65)])
+def test_bitfield_reads_only_the_bytes_it_spans(monkeypatch, big, value):
+    def read(ea, size):
+        assert (ea, size) == (0x120, 2)
+        return b"\x66\x55"
+
+    monkeypatch.setattr(memory, "read_exact", read)
+    monkeypatch.setattr(memory.ida_ida, "inf_is_be", lambda: big)
+    assert memory.read_bitfield(0x120, 4, 8) == value
+
+
 def test_incomplete_profile_cannot_be_classified_as_unchanged(monkeypatch):
     row = {"address": "0x400", "name": "leaf", "size": "0x2"}
     monkeypatch.setattr(profiles, "get_function", lambda ea: row)

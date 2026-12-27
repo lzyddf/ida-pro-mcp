@@ -64,7 +64,7 @@ class IDARpcClient:
 
         try:
             conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
-        except OSError as exc:
+        except (OSError, http.client.HTTPException) as exc:
             raise IDARpcTransportError(f"Failed to connect to IDA RPC server: {exc}") from exc
 
         with contextlib.closing(conn):
@@ -75,7 +75,7 @@ class IDARpcClient:
                 conn.request("POST", HTTP_ENDPOINT_PATH, payload, headers)
                 response = conn.getresponse()
                 body = response.read()
-            except OSError as exc:
+            except (OSError, http.client.HTTPException) as exc:
                 raise IDARpcTransportError(f"IDA RPC request failed: {exc}") from exc
 
             if response.status != 200:
@@ -84,7 +84,6 @@ class IDARpcClient:
                 )
             try:
                 data = json.loads(body.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                return parse_response(data, expected_id=request_id)
+            except (ValueError, RecursionError) as exc:
                 raise IDARpcTransportError(f"Malformed JSON response: {exc}") from exc
-
-            return parse_response(data)

@@ -7,8 +7,15 @@ from ida_pro_mcp.number_conversion import (
     _minimum_byte_width,
     _printable_ascii,
     _to_bytes_either_sign,
+    convert_number,
 )
 from ida_pro_mcp.plugin.errors import IDAError
+
+
+def test_padded_decimal_and_explicit_radix():
+    assert convert_number("0010")["decimal"] == 10
+    assert convert_number("-0010")["decimal"] == -10
+    assert convert_number("0o10")["decimal"] == 8
 
 
 class TestMinimumByteWidth:

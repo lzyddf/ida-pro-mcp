@@ -44,6 +44,51 @@ def database(tmp_path: Path, filename: str):
         assert path.read_bytes() == sample
 
 
+@pytest.mark.parametrize(
+    ("filename", "values"),
+    [("x64.elf", [8, 0x567, 0x1234]), ("ppc32be.elf", [1, 0x234, 0x5678])],
+)
+def test_bitfield_layout_and_flexible_tail(tmp_path, filename, values):
+    with database(tmp_path, filename) as (client, _):
+        client.call("declare_c_type", {
+            "c_declaration": "struct Fields { unsigned int a:4; unsigned int b:12; unsigned int c:16; char tail[]; };"
+        })
+        names = client.call("list_globals", {"filter": "marker"})["data"]
+        address = next(item["address"] for item in names if item["name"] == "marker")
+        fields = client.call("get_structure_at_address", {"address": address, "struct_name": "Fields"})["members"]
+        assert [int(f["value"].split()[0], 16) for f in fields[:3]] == values
+        assert [f["bit_size"] for f in fields[:3]] == [4, 12, 16]
+        assert fields[1]["bit_offset"] == 4
+        assert [f["size"] for f in fields] == [1, 2, 2, 0]
+        assert fields[-1]["value"] == "<unknown size>"
+
+
+@pytest.mark.parametrize("filename", ["x86.elf", "x64.elf", "arm64.elf"])
+def test_global_type_matches_database_compiler(tmp_path, filename):
+    with database(tmp_path, filename) as (client, _):
+        client.call("declare_c_type", {"c_declaration": "struct WidthProbe { unsigned long value; };"})
+        member = client.call("get_structure", {"name": "WidthProbe"})["members"][0]
+        width = int(member["size"], 16)
+        assert width in (4, 8)
+        for name, size in (("unsigned long", width), ("uint32_t", 4)):
+            client.call("set_global_variable_type", {"target": "wide", "new_type": name})
+            value = client.call("get_global_variable_value", {"target": "wide"})
+            assert int(value, 16) == 0x1020304050607080 & ((1 << (size * 8)) - 1)
+
+
+def test_local_type_after_prototype_and_failed_parse(tmp_path):
+    with database(tmp_path, "x64.elf") as (client, _):
+        client.call("set_function_prototype", {"function": "middle", "prototype": "int middle(int reading);"})
+        args = {"function": "middle", "variable_name": "reading"}
+        client.call("set_local_variable_type", {**args, "new_type": "unsigned int"})
+        code = client.call("decompile_function_text", {"function": "middle"})
+        assert "unsigned int reading" in code
+        with pytest.raises(RemoteJSONRPCError) as exc:
+            client.call("set_local_variable_type", {**args, "new_type": "unknown_type?"})
+        assert exc.value.data["kind"] == "parse_failed"
+        assert client.call("decompile_function_text", {"function": "middle"}) == code
+
+
 @pytest.mark.parametrize("filename", ["sensor-0.elf", "sensor-1200.elf"])
 def test_avr_split_entry_matches_entire_elf_symbol(tmp_path, filename):
     with database(tmp_path, filename) as (client, info):

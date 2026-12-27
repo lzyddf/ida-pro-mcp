@@ -71,7 +71,8 @@ def _try_attach_at_ctree_ea(cfunc: ida_hexrays.cfunc_t, anchor_ea: int, comment:
     Hex-Rays signal that we picked the wrong attachment point for this node.
     """
     if cfunc.has_orphan_cmts():
-        cfunc.del_orphan_cmts()
+        # Hex-Rays only offers bulk orphan deletion. Keep unrelated comments.
+        return False
 
     tl = idaapi.treeloc_t()
     tl.ea = anchor_ea
@@ -111,7 +112,7 @@ def _attach_to_pseudocode(cfunc: ida_hexrays.cfunc_t, ea: int, comment: str) -> 
         return True
 
     eamap = cfunc.get_eamap()
-    if ea not in eamap:
+    if ea not in eamap or not eamap[ea]:
         logger.debug("no ctree node at %s; skipping pseudocode mirror", format_ea(ea))
         return False
 
@@ -141,10 +142,11 @@ def set_comment(address: AddressParam, comment: CommentTextParam):
 
     try:
         cfunc = decompile_checked(ea)
-    except IDAError:
-        return  # decompiler unavailable; disassembly comment still set
-
-    if not _attach_to_pseudocode(cfunc, ea, comment):
+        mirrored = _attach_to_pseudocode(cfunc, ea, comment)
+    except (IDAError, RuntimeError, IndexError, ValueError, TypeError):
+        logger.debug("Pseudocode mirror failed at %s", format_ea(ea), exc_info=True)
+        return
+    if not mirrored:
         # Disassembly is the source of truth; the pseudocode mirror is just
         # a UX nicety. Log so a developer can investigate, but don't surface
         # this as an RPC failure -- the caller's intent ("attach a comment

@@ -79,7 +79,11 @@ ida-pro-mcp-headless session close --all --force
 - 列表工具默认使用 `offset=0, count=100`；只有翻页时才需要显式传入分页参数。
 - `list_segments()`：低开销查看节/段、权限、IDA 段类别和位数，适合在深入具体地址前快速了解二进制布局。
 
-调用 `set_function_prototype` 后，先用 `decompile_function_text` 查看更新后的伪代码，再把当前的变量名传给 `set_local_variable_type`。参数名和局部变量名可能随原型变化。
+调用 `set_function_prototype` 后，可以直接使用当前变量名调用 `set_local_variable_type`。工具会重新获取反编译视图并只修改目标变量的类型。原型变化可能导致变量改名，此时可用 `decompile_function_text` 确认新名字。
+
+全局变量和栈变量的 `int`、`long` 等类型按当前 IDA 数据库的编译器设置解析。需要固定位宽时可传 `uint32_t`、`int64_t` 等别名。
+
+结构体位域返回 `bit_offset` 和 `bit_size`，分别表示起始字节内的位偏移和字段位宽。`size` 表示该字段实际覆盖的字节数。未指定长度的尾数组显示为 `<unknown size>`。
 
 完整工具实现位于 `src/ida_pro_mcp/plugin/tools/`。MCP 客户端也会在运行时通过 `tools/list` 自动枚举当前实际开放的工具。
 

@@ -57,17 +57,21 @@ def _windows_parse_decls() -> ParseFn:
         # this out into a free function -- the trampoline must be GC-rooted
         # while C code holds the function pointer. (``parse_decls`` is
         # synchronous; if it ever became async this would need rethinking.)
-        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p)
-        def magic_printer(fmt: bytes, arg1: bytes) -> int:
-            if fmt.count(b"%") == 1 and b"%s" in fmt:
-                formatted = fmt.replace(b"%s", arg1)
-                # ``errors="replace"`` so a malformed UTF-8 byte from IDA's
-                # parser doesn't tank the whole call -- we'd rather show a
-                # placeholder character than crash.
-                messages.append(formatted.decode("utf-8", errors="replace"))
-                return len(formatted) + 1
-            messages.append(f"unsupported magic_printer fmt: {fmt!r}")
-            return 0
+        # The variadic argument may be an integer or absent. Only interpret
+        # it as a string pointer after verifying the format.
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)
+        def magic_printer(fmt: bytes | None, arg1: int | None) -> int:
+            if not fmt:
+                return 0
+            if b"%" not in fmt:
+                formatted = fmt
+            elif fmt.count(b"%") == 1 and b"%s" in fmt:
+                formatted = fmt.replace(b"%s", ctypes.string_at(arg1) if arg1 else b"(null)")
+            else:
+                messages.append(f"unsupported magic_printer fmt: {fmt!r}")
+                return 0
+            messages.append(formatted.decode("utf-8", errors="replace"))
+            return len(formatted) + 1
 
         errors = ida_dll.parse_decls(None, c_decls, magic_printer, hti_flags)
         return errors, messages
@@ -90,4 +94,4 @@ def diagnostics_supported() -> bool:
     Used by callers (notably ``declare_c_type``) to surface a clearer "no
     detail available" message instead of an empty error string.
     """
-    return sys.platform == "win32"
+    return sys.platform == "win32" and _windows_parse_decls() is not _swig_parse_decls

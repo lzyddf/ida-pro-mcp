@@ -23,15 +23,17 @@ from .errors import IDAError, IDAErrorKind
 
 logger = logging.getLogger(__name__)
 
+# Let IDA's active compiler model resolve C integer names. In particular,
+# ``long`` has different widths on LP64 and LLP64 targets.
 _PRIMITIVE_TYPES: dict[tuple[str, ...], int] = {
-    ("int8", "__int8", "int8_t", "char", "signed char"): ida_typeinf.BTF_INT8,
-    ("uint8", "__uint8", "uint8_t", "unsigned char", "byte", "BYTE"): ida_typeinf.BTF_UINT8,
-    ("int16", "__int16", "int16_t", "short", "short int", "signed short", "signed short int"): ida_typeinf.BTF_INT16,
-    ("uint16", "__uint16", "uint16_t", "unsigned short", "unsigned short int", "word", "WORD"): ida_typeinf.BTF_UINT16,
-    ("int32", "__int32", "int32_t", "int", "signed int", "long", "long int", "signed long", "signed long int"): ida_typeinf.BTF_INT32,
-    ("uint32", "__uint32", "uint32_t", "unsigned int", "unsigned long", "unsigned long int", "dword", "DWORD"): ida_typeinf.BTF_UINT32,
-    ("int64", "__int64", "int64_t", "long long", "long long int", "signed long long", "signed long long int"): ida_typeinf.BTF_INT64,
-    ("uint64", "__uint64", "uint64_t", "unsigned int64", "unsigned long long", "unsigned long long int", "qword", "QWORD"): ida_typeinf.BTF_UINT64,
+    ("int8", "__int8", "int8_t"): ida_typeinf.BTF_INT8,
+    ("uint8", "__uint8", "uint8_t", "byte", "BYTE"): ida_typeinf.BTF_UINT8,
+    ("int16", "__int16", "int16_t"): ida_typeinf.BTF_INT16,
+    ("uint16", "__uint16", "uint16_t", "word", "WORD"): ida_typeinf.BTF_UINT16,
+    ("int32", "__int32", "int32_t"): ida_typeinf.BTF_INT32,
+    ("uint32", "__uint32", "uint32_t", "dword", "DWORD"): ida_typeinf.BTF_UINT32,
+    ("int64", "__int64", "int64_t"): ida_typeinf.BTF_INT64,
+    ("uint64", "__uint64", "uint64_t", "unsigned int64", "qword", "QWORD"): ida_typeinf.BTF_UINT64,
     ("int128", "__int128", "int128_t", "__int128_t"): ida_typeinf.BTF_INT128,
     ("uint128", "__uint128", "uint128_t", "__uint128_t", "unsigned int128"): ida_typeinf.BTF_UINT128,
     ("float",): ida_typeinf.BTF_FLOAT,
@@ -51,6 +53,7 @@ _NAMED_TYPE_KINDS = (
 
 def get_type_by_name(type_name: str) -> ida_typeinf.tinfo_t:
     """Resolve a C type name to a tinfo_t, supporting common aliases."""
+    type_name = type_name.strip()
     for aliases, btf in _PRIMITIVE_TYPES.items():
         if type_name in aliases:
             return ida_typeinf.tinfo_t(btf)
@@ -95,16 +98,20 @@ def parse_c_type(
     * ``"function"`` -- raise :class:`IDAError` if the parsed type is not a
       function type. Used by ``set_function_prototype``.
     """
+    declaration = declaration.strip()
+    if not declaration:
+        raise IDAError("Empty type declaration", IDAErrorKind.PARSE_FAILED)
     try:
         tif = ida_typeinf.tinfo_t(declaration, None, ida_typeinf.PT_SIL)
-        if tif:
-            _check_shape(tif, expect, declaration)
-            return tif
-    except Exception as exc:
+    except (TypeError, ValueError, RuntimeError) as exc:
         # ``tinfo_t(...)`` rejecting the string is the *expected* path that
         # falls through to ``parse_decl`` -- but log the message at debug so
         # genuinely surprising failures (e.g. SWIG breakage) leave a trail.
         logger.debug("tinfo_t(%r) failed, falling back to parse_decl: %s", declaration, exc)
+    else:
+        if not tif.empty():
+            _check_shape(tif, expect, declaration)
+            return tif
 
     tif = ida_typeinf.tinfo_t()
     try:
@@ -113,6 +120,8 @@ def parse_c_type(
         raise IDAError(
             f"Failed to parse type: {declaration}", IDAErrorKind.PARSE_FAILED,
         ) from exc
+    if tif.empty():
+        raise IDAError(f"Failed to parse type: {declaration}", IDAErrorKind.PARSE_FAILED)
     _check_shape(tif, expect, declaration)
     return tif
 

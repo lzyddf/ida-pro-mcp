@@ -45,6 +45,33 @@ class OutputStore:
         self._size += len(content)
         return self.read(owner, output_id, 0, self.limit)
 
+    def discard_owner(self, owner: str) -> None:
+        """Release still-live output pages when their transport closes."""
+        expired = [key for key, item in self._items.items() if item[0] == owner]
+        for key in expired:
+            self._size -= len(self._items.pop(key)[3])
+
+    def check_request_size(self, name: str, arguments: dict[str, Any]) -> None:
+        """Reject known unpageable results before the worker allocates the buffer."""
+        if name not in {"read_bytes", "convert_number"}:
+            return
+        try:
+            width = int(arguments.get("size"))
+        except (ValueError, TypeError, OverflowError):
+            return  # Let the tool validate optional and malformed arguments.
+        if name == "convert_number":
+            minimum = 3 * width - 1  # space-separated hexadecimal
+        else:
+            encoding = arguments.get("output_format", "hex_compact")
+            if encoding == "base64":
+                minimum = 4 * ((width + 2) // 3)
+            elif encoding == "hex_spaced":
+                minimum = 5 * width - 1
+            else:
+                minimum = 2 * width
+        if minimum > max(self.limit, self.capacity):
+            raise ValueError("Requested size exceeds the output budget. Request a smaller size.")
+
     def read(self, owner: str, output_id: str, offset: int, count: int) -> dict[str, Any]:
         self._expire()
         item = self._items.get(output_id)
@@ -119,6 +146,7 @@ class AnalysisMCP(FastMCP):
     async def call_tool(self, name: str, arguments: dict[str, Any]):
         if self.catalog and not self.catalog.visible(client_key(self), name):
             raise ValueError(f"Load the permitted group for {name} first")
+        self.outputs.check_request_size(name, arguments)
         result = await super().call_tool(name, arguments)
         if name == "read_output":
             return result

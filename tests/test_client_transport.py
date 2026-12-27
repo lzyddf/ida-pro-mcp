@@ -82,3 +82,17 @@ def test_non_utf8_body_raises_transport_error():
         client = IDARpcClient(host="127.0.0.1", port=server.port, timeout=2)
         with pytest.raises(IDARpcTransportError):
             client.call("foo", {})
+
+
+@pytest.mark.parametrize("body", [
+    b'{"jsonrpc":"2.0","id":7,"result":"wrong request"}',
+    b'{"jsonrpc":"2.0","id":true,"result":42}',
+    b'{"jsonrpc":"2.0","result":42}',
+    b'{"jsonrpc":"2.0","id":1,"result":42,"error":{}}',
+    b'{"jsonrpc":"2.0","id":1,"error":{"code":null}}',
+])
+def test_inconsistent_envelopes_are_transport_errors(body):
+    with _BadServer(200, body) as server:
+        client = IDARpcClient(host="127.0.0.1", port=server.port, timeout=2)
+        with pytest.raises(IDARpcTransportError, match="Malformed"):
+            client.call("foo", {})

@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any, cast
 
 from ....policy import ToolPolicy
-from ....runtime_args import HTTP_TRANSPORTS, HTTPTransport, build_serve_argv
+from ....runtime_args import HTTP_TRANSPORTS, HTTPTransport, build_serve_argv, endpoint_url
+from .settings_files import atomic_write
 
 _SCHEMA_VERSION = 1
 
@@ -25,7 +26,7 @@ class ServiceSpec:
     policy: ToolPolicy = field(default_factory=ToolPolicy)
 
     def __post_init__(self) -> None:
-        if isinstance(self.schema_version, bool) or self.schema_version != _SCHEMA_VERSION:
+        if type(self.schema_version) is not int or self.schema_version != _SCHEMA_VERSION:
             raise ValueError(
                 f"unsupported service config schema {self.schema_version}; "
                 f"expected {_SCHEMA_VERSION}"
@@ -52,25 +53,19 @@ class ServiceSpec:
 
     def endpoint_url(self, *, host: str | None = None) -> str:
         """Return the transport endpoint for a bind or client host."""
-        address = self.host if host is None else host
-        if ":" in address and not address.startswith("["):
-            address = f"[{address}]"
-        path = "/mcp" if self.transport == "streamable-http" else "/sse"
-        return f"http://{address}:{self.port}{path}"
+        return endpoint_url(self.transport, self.host if host is None else host, self.port)
 
     def write(self, path: Path) -> None:
         """Atomically persist this spec so the task never sees partial JSON."""
         payload = json.dumps(asdict(self), indent=2) + "\n"
-        temporary = path.with_name(f"{path.name}.tmp")
-        temporary.write_text(payload, encoding="utf-8")
-        temporary.replace(path)
+        atomic_write(path, payload.encode("utf-8"))
 
     @classmethod
     def read(cls, path: Path) -> ServiceSpec:
         """Load and validate a service spec from path."""
         try:
             raw: Any = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             raise ValueError(f"cannot read service config {path}: {exc}") from exc
         if not isinstance(raw, dict):
             raise ValueError(f"service config {path} must contain a JSON object")
@@ -86,3 +81,5 @@ class ServiceSpec:
             )
         except KeyError as exc:
             raise ValueError(f"service config {path} is missing {exc.args[0]!r}") from exc
+        except TypeError as exc:
+            raise ValueError(f"Invalid policy in service config {path}: {exc}") from exc

@@ -9,10 +9,12 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import validate
 
+from ida_pro_mcp.execution import Dispatcher, transport_lifespan
 from ida_pro_mcp.output import OutputStore
 from ida_pro_mcp.plugin.caches import invalidate_all
 from ida_pro_mcp.plugin.tools import functions, listings
 from ida_pro_mcp.server import build_mcp_server
+from ida_pro_mcp.spawner.coordination import client_id
 
 
 class Backend:
@@ -24,6 +26,43 @@ class Backend:
 
     def list_sessions(self):
         return []
+
+
+def test_disconnect_waits_for_cancelled_open_and_releases_private_pages():
+    entered = threading.Event()
+    resume = threading.Event()
+    events = []
+    outputs = OutputStore(1024)
+    context = SimpleNamespace()
+    app = SimpleNamespace(
+        outputs=outputs, catalog=None, get_context=lambda: SimpleNamespace(request_context=context),
+    )
+
+    def open_worker():
+        entered.set()
+        assert resume.wait(4)
+        events.append(("opened", client_id.get()))
+
+    spawner = SimpleNamespace(disconnect=lambda: events.append(("disconnect", client_id.get())))
+
+    async def exercise():
+        other = outputs.put("other", "x", "text")
+        async with transport_lifespan(spawner)(app) as state:
+            context.lifespan_context = state
+            owner = state["ida_client"]
+            page = outputs.put(owner, "secret", "text")
+            task = asyncio.create_task(Dispatcher().wrap(app, open_worker)())
+            assert await asyncio.to_thread(entered.wait, 2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            asyncio.get_running_loop().call_later(0.01, resume.set)
+        assert events == [("opened", owner), ("disconnect", owner)]
+        assert outputs.read("other", other["output_id"], 0, 1)["content"] == "x"
+        with pytest.raises(ValueError, match="expired"):
+            outputs.read(owner, page["output_id"], 0, 3)
+
+    asyncio.run(exercise())
 
 
 def test_two_databases_progress_while_one_worker_is_blocked():
@@ -85,6 +124,16 @@ def test_output_is_private_and_bounded():
     store.put("b", "xyz" * 400, "text")
     with pytest.raises(ValueError, match="expired"):
         store.read("a", page["output_id"], 0, 3)
+
+
+@pytest.mark.parametrize("encoding,size", [("hex_compact", 513), ("hex_spaced", 206), ("base64", 769)])
+def test_oversized_read_fails_before_dispatch(encoding, size):
+    server = build_mcp_server(Backend(lambda *_: pytest.fail("unexpected worker call")), include_unsafe=False)
+    server.outputs = OutputStore(1024, capacity=1024)
+    args = {"address": "0x10", "size": size, "output_format": encoding}
+    with pytest.raises(ValueError, match="output budget"):
+        asyncio.run(server.call_tool("read_bytes", args))
+    server.outputs.check_request_size("read_bytes", {**args, "size": size - 1})
 
 
 def test_function_page_only_materializes_requested_rows(monkeypatch):

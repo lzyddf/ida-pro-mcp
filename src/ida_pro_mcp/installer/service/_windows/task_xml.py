@@ -14,6 +14,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from .paths import TASK_NAME, _task_xml_path
+from .settings_files import atomic_write
 
 
 def _logon_user() -> str:
@@ -47,7 +48,7 @@ def _write_task_xml(
         arguments=arguments,
         working_directory=str(working_directory),
     )
-    _task_xml_path().write_bytes("\ufeff".encode("utf-16-le") + xml.encode("utf-16-le"))
+    atomic_write(_task_xml_path(), ("\ufeff" + xml).encode("utf-16-le"))
 
 
 def _render_task_xml(

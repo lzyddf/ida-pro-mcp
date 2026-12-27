@@ -123,6 +123,39 @@ class TestLiveness:
 
 
 class TestStaleEntries:
+    @pytest.mark.parametrize("raw", [b"\xff", b"null", b"[]", b"{}"])
+    def test_malformed_record_does_not_break_discovery(self, raw):
+        info = _make()
+        session.write(info)
+        (session.sessions_dir() / "invalid.json").write_bytes(raw)
+        assert session.list_all() == [info]
+
+    @pytest.mark.parametrize("field,value", [
+        ("pid", 2**64), ("pid", True), ("port", 65536), ("idle_timeout", "nan"),
+        ("session_id", "other"), ("host", None),
+    ])
+    def test_invalid_sidecar_values(self, field, value):
+        info = _make()
+        path = session.write(info)
+        path.write_text(json.dumps({**info.to_dict(), field: value}))
+        assert session.get(info.session_id) is None
+
+    def test_gc_keeps_replacement_published_while_probing(self, monkeypatch):
+        old = _make(pid=42)
+        new = _make(port=9000)
+        path = session.write(old)
+
+        def probe(pid):
+            if pid == old.pid:
+                session.write(new)
+                return False
+            return True
+
+        monkeypatch.setattr(session, "is_pid_alive", probe)
+        session.get(old.session_id)
+        assert path.is_file()
+        assert session.get(new.session_id) == new
+
     def test_list_all_skips_unparseable_files(self, isolate_sessions_dir: Path):
         good = _make("good-eeeeeeee")
         session.write(good)

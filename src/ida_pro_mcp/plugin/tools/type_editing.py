@@ -6,7 +6,7 @@ from typing import Annotated
 import ida_hexrays
 import ida_typeinf
 
-from ..decomp import refresh_decompiler_ctext
+from ..decomp import decompile_checked, invalidate_decompiler_cache, refresh_decompiler_ctext
 from ..doc import Doc
 from ..errors import IDAError, IDAErrorKind, ensure_ok
 from ..format import format_ea
@@ -27,9 +27,10 @@ def set_global_variable_type(target: GlobalTargetParam, new_type: TypeNameParam)
     ea = resolve_name_or_address(target, kind="global variable")
     tif = get_type_by_name(new_type)
     ensure_ok(
-        ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.PT_SIL),
+        ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE),
         f"Failed to apply type {new_type} at {format_ea(ea)}",
     )
+    invalidate_decompiler_cache()
 
 
 @jsonrpc
@@ -43,35 +44,13 @@ def set_function_prototype(
     func = get_func_or_raise(function)
     tif = parse_c_type(prototype, expect="function")
     ensure_ok(
-        ida_typeinf.apply_tinfo(func.start_ea, tif, ida_typeinf.PT_SIL),
+        ida_typeinf.apply_tinfo(func.start_ea, tif, ida_typeinf.TINFO_DEFINITE),
         "Failed to apply type",
     )
     refresh_decompiler_ctext(func.start_ea)
 
 
-def _build_lvar_type_modifier(var_name: str, new_type: ida_typeinf.tinfo_t):
-    """Construct the SWIG subclass lazily so proxy-side imports remain safe."""
-
-    class _LvarTypeModifier(ida_hexrays.user_lvar_modifier_t):  # type: ignore[misc, valid-type]
-        def __init__(self) -> None:
-            ida_hexrays.user_lvar_modifier_t.__init__(self)
-            self.var_name = var_name
-            self.new_type = new_type
-
-        def modify_lvars(self, lvinf):
-            for lvar_saved in lvinf.lvvec:
-                if lvar_saved.name == self.var_name:
-                    lvar_saved.type = self.new_type
-                    return True
-            return False
-
-    return _LvarTypeModifier()
-
-
-_NO_DIAGNOSTICS_HINT = (
-    "(parser diagnostics are only captured on Windows; "
-    "re-run on Windows or check the IDA output window for details)"
-)
+_NO_DIAGNOSTICS_HINT = "(parser diagnostics unavailable in this environment, check the IDA output)"
 
 
 @jsonrpc
@@ -111,20 +90,23 @@ def set_local_variable_type(
     variable_name: VariableNameParam,
     new_type: TypeNameParam,
 ):
-    """Set a local variable's type.
-
-    After changing the prototype, use decompile_function_text to get the current variable name.
-    """
+    """Set the type of a local selected by its current decompiler name."""
     new_tif = parse_c_type(new_type)
-    func = get_func_or_raise(function)
+    ea = get_func_or_raise(function).start_ea
+    # Reacquire the decompiler view after a prototype or layout change.
+    decompile_checked(ea)
+    locator = ida_hexrays.lvar_locator_t()
     ensure_ok(
-        ida_hexrays.rename_lvar(func.start_ea, variable_name, variable_name),
+        ida_hexrays.locate_lvar(locator, ea, variable_name),
         f"Failed to find local variable: {variable_name}",
         IDAErrorKind.NOT_FOUND,
     )
-    modifier = _build_lvar_type_modifier(variable_name, new_tif)
+    info = ida_hexrays.lvar_saved_info_t()
+    info.ll = locator
+    info.type = new_tif
     ensure_ok(
-        ida_hexrays.modify_user_lvars(func.start_ea, modifier),
+        ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_TYPE, info),
         f"Failed to modify local variable: {variable_name}",
     )
-    refresh_decompiler_ctext(func.start_ea)
+    ida_hexrays.mark_cfunc_dirty(ea)
+    refresh_decompiler_ctext(ea)

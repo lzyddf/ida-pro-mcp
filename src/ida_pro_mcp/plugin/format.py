@@ -31,7 +31,7 @@ def format_ea(ea: int) -> str:
 
 def format_bytes(raw: bytes) -> str:
     """Render *raw* as space-separated ``0x..`` bytes (matches IDA dump style)."""
-    return " ".join(f"{b:#04x}" for b in raw)
+    return "0x" + raw.hex(" ").replace(" ", " 0x") if raw else ""
 
 
 def format_padded_hex(value: int, byte_width: int) -> str:
@@ -98,7 +98,9 @@ def parse_int(text: str | int) -> int:
     """
     if isinstance(text, int):
         return text
+    literal = text.strip()
+    prefix = literal.lstrip("+-")[:2].lower()
     try:
-        return int(text.strip(), 0)
+        return int(literal, 0 if prefix in ("0x", "0o", "0b") else 10)
     except ValueError as exc:
         raise IDAError(f"Failed to parse integer: {text}", IDAErrorKind.INVALID_INPUT) from exc

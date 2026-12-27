@@ -22,13 +22,15 @@ table of contents:
 """
 from __future__ import annotations
 
+import contextlib
+import os
 import shutil
 import subprocess
 import sys
 from typing import Any
 
 from ....policy import ToolPolicy
-from ....runtime_args import HTTPTransport
+from ....runtime_args import HTTPTransport, is_loopback
 from ....spawner.locator import IDA_HOME_ENV_VAR, locate_idat_in_home
 from ...config import _IDA_HOME_PLACEHOLDER, _resolve_ida_home
 from ...proxy_python import get_python_executable
@@ -56,11 +58,49 @@ from .schtasks import (
     _unregister_task,
 )
 from .service_spec import ServiceSpec
+from .settings_files import settings_update
 from .task_xml import _write_task_xml
 
 __all__ = ["TASK_NAME", "install", "status", "uninstall"]
 
 _RUNNER_MODULE = "ida_pro_mcp.installer.service._windows.runner"
+
+
+def _activate_task(spec: ServiceSpec, runner: str, arguments: str) -> None:
+    """Keep the previous task definition and config together across failed upgrades."""
+    config, xml = _config_path(), _task_xml_path()
+    previous = None
+    has_definition = xml.is_file() and _query_task()[0]
+    if config.is_file() and has_definition:
+        with contextlib.suppress(ValueError):
+            previous = ServiceSpec.read(config)
+    was_running = previous is not None and listener_is_reachable(previous.host, previous.port)
+    registered = False
+    try:
+        _end_task()
+        if previous and (previous.host, previous.port) != (spec.host, spec.port):
+            wait_for_listener_to_close(previous.host, previous.port)
+        wait_for_listener_to_close(spec.host, spec.port)
+        with settings_update(config, xml):
+            spec.write(config)
+            _write_task_xml(command=runner, arguments=arguments, working_directory=config.parent)
+            _register_task()
+            registered = True
+            _start_task()
+            wait_for_listener(spec.host, spec.port)
+    except Exception as error:
+        try:
+            if registered:
+                _end_task()
+                if has_definition:
+                    _register_task()
+                else:
+                    _unregister_task()
+            if was_running:
+                _start_task()
+        except (OSError, RuntimeError) as rollback:
+            raise RuntimeError(f"Installation failed ({error}). Task recovery failed ({rollback}).") from error
+        raise
 
 
 def install(
@@ -73,6 +113,8 @@ def install(
     policy: ToolPolicy = ToolPolicy(),
 ) -> dict[str, Any]:
     """Render the config + XML, then replace, start, and verify the task."""
+    if not is_loopback(host) and not os.environ.get("IDA_MCP_AUTH_TOKEN", "").strip():
+        raise RuntimeError("Set IDA_MCP_AUTH_TOKEN for the service account before binding outside loopback")
     service_dir = _service_dir()
     service_dir.mkdir(parents=True, exist_ok=True)
 
@@ -87,24 +129,10 @@ def install(
         unsafe=unsafe,
         policy=policy,
     )
-    spec.write(_config_path())
     runner_arguments = subprocess.list2cmdline(
         ["-m", _RUNNER_MODULE, "--config", str(_config_path())]
     )
-    _write_task_xml(
-        command=windowed_python,
-        arguments=runner_arguments,
-        working_directory=service_dir,
-    )
-
-    # Re-installation is an in-place update. Stop the previous definition and
-    # prove its listener is gone so a stale/manual process cannot make the new
-    # task look healthy while it is actually failing with an address conflict.
-    _end_task()
-    wait_for_listener_to_close(host, port)
-    _register_task()
-    _start_task()
-    wait_for_listener(host, port)
+    _activate_task(spec, windowed_python, runner_arguments)
     _legacy_wrapper_path().unlink(missing_ok=True)
 
     info = {

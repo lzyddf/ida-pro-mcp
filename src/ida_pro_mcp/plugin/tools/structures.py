@@ -8,7 +8,7 @@ import ida_typeinf
 from ..errors import IDAError, IDAErrorKind, ensure_ok
 from ..format import format_ea, format_hex, format_padded_hex, parse_ea
 from ..ida_sync import idaread
-from ..memory import read_exact, read_fixed_int, read_pointer
+from ..memory import read_bitfield, read_exact, read_fixed_int, read_pointer
 from ..models import (
     Page,
     StructureAtAddress,
@@ -30,19 +30,25 @@ from .listings import type_by_ordinal, type_index
 logger = logging.getLogger(__name__)
 
 
+def _member_span(member) -> tuple[int, int, dict[str, int]]:
+    offset, bit = divmod(member.offset, 8)
+    bits = member.size
+    extras = {"bit_offset": bit, "bit_size": bits} if member.is_bitfield() else {}
+    size = (bit + bits + 7) // 8 if bits > 0 else 0
+    return offset, size, extras
+
+
 def _udt_members(tif: ida_typeinf.tinfo_t) -> list[StructureMember]:
     udt = ida_typeinf.udt_type_data_t()
     if not tif.get_udt_details(udt):
         return []
-    return [
-        StructureMember(
-            name=m.name,
-            offset=format_hex(m.offset // 8),
-            size=format_hex(m.size // 8),
-            type=str(m.type),
-        )
-        for m in udt
-    ]
+    result = []
+    for member in udt:
+        offset, size, bits = _member_span(member)
+        result.append(StructureMember(
+            name=member.name, offset=format_hex(offset), size=format_hex(size), type=str(member.type), **bits,
+        ))
+    return result
 
 
 def _resolve_named_udt(name: str) -> ida_typeinf.tinfo_t:
@@ -88,8 +94,19 @@ def get_structure(name: StructureNameParam) -> StructureDefinition:
 _DUMP_BYTES_LIMIT = 16
 
 
-def _read_member_value(member_addr: int, member_type: ida_typeinf.tinfo_t, member_size: int) -> str:
+def _read_member_value(
+    member_addr: int, member_type: ida_typeinf.tinfo_t, member_size: int,
+    *, bit_offset: int = 0, bit_size: int | None = None,
+) -> str:
+    if member_size <= 0 or member_size == ida_typeinf.BADSIZE:
+        return "<unknown size>"
     try:
+        if bit_size is not None:
+            raw = read_bitfield(member_addr, bit_offset, bit_size)
+            details = ida_typeinf.bitfield_type_data_t()
+            signed = member_type.get_bitfield_details(details) and not details.is_unsigned
+            value = raw - (1 << bit_size) if signed and raw & (1 << (bit_size - 1)) else raw
+            return f"{format_padded_hex(raw, (bit_size + 7) // 8)} ({value})"
         if member_type.is_ptr():
             return format_padded_hex(read_pointer(member_addr, member_size), member_size)
 
@@ -97,7 +114,7 @@ def _read_member_value(member_addr: int, member_type: ida_typeinf.tinfo_t, membe
         if value is not None:
             return f"{format_padded_hex(value, member_size)} ({value})"
 
-        chunk_size = min(member_size, _DUMP_BYTES_LIMIT) if member_size > 0 else _DUMP_BYTES_LIMIT
+        chunk_size = min(member_size, _DUMP_BYTES_LIMIT)
         chunk = read_exact(member_addr, chunk_size)
         formatted = " ".join(f"{b:02X}" for b in chunk)
         return f"[{formatted}{'...' if member_size > _DUMP_BYTES_LIMIT else ''}]"
@@ -121,16 +138,16 @@ def get_structure_at_address(
 
     members: list[StructureMemberValue] = []
     for member in udt_data:
-        offset_bytes = member.begin() // 8
+        offset_bytes, member_size, bits = _member_span(member)
         member_addr = addr + offset_bytes
-        member_size = member.type.get_size()
 
         info: StructureMemberValue = {
             "name": member.name,
             "offset": format_ea(offset_bytes),
             "type": str(member.type),
             "size": int(member_size),
-            "value": _read_member_value(member_addr, member.type, member_size),
+            "value": _read_member_value(member_addr, member.type, member_size, **bits),
+            **bits,
         }
         if member.type.is_udt():
             info["is_nested_udt"] = True

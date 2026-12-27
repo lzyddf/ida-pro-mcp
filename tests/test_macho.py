@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import struct
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -183,6 +184,22 @@ def test_one_failed_open_releases_the_other_copy():
     with pytest.raises(RuntimeError, match="startup failed"):
         open_pair(spawner, None, "source", 10)
     assert closed == ["live"]
+
+
+def test_first_worker_lease_is_renewed_while_other_analysis_is_busy():
+    renewed = threading.Event()
+    closed = []
+
+    def launch(path, *, eh_enabled, **_):
+        if not eh_enabled:
+            assert renewed.wait(3)
+            raise RuntimeError("second failed")
+        return SimpleNamespace(session=SimpleNamespace(session_id="first"))
+
+    spawner = SimpleNamespace(open=launch, close=closed.append, idle_timeout=1, renew=lambda _: renewed.set())
+    with pytest.raises(RuntimeError, match="second failed"):
+        open_pair(spawner, None, "source", 10)
+    assert closed == ["first"]
 
 
 def test_copy_never_adopts_an_adjacent_idb(tmp_path, monkeypatch):

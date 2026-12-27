@@ -50,7 +50,7 @@ class _FakeCFunc:
     """Minimal fake satisfying the surface ``_attach_to_pseudocode`` touches.
 
     The comment-placement loop calls (in order):
-      1. ``has_orphan_cmts`` / ``del_orphan_cmts`` to clear stale state
+      1. ``has_orphan_cmts`` to avoid deleting existing orphan comments
       2. ``set_user_cmt(treeloc, text)``
       3. ``has_orphan_cmts`` again to decide whether the ITP stuck
 
@@ -119,6 +119,22 @@ def _patch_decompiler(monkeypatch, cfunc):
 
 
 class TestSetCommentBestEffort:
+    def test_preserves_unrelated_orphan_comments(self, fake_idaapi, monkeypatch):
+        cfunc = _FakeCFunc(entry_ea=1, eamap_target=2, orphan_for_itp=lambda _: False)
+        cfunc._has_orphan = True
+        _patch_decompiler(monkeypatch, cfunc)
+        comments.set_comment(address="0x2", comment="update")
+        assert fake_idaapi == [(2, "update", False)]
+        assert cfunc.has_orphan_cmts() and not cfunc.set_calls
+
+    def test_mirror_exception_does_not_report_disassembly_failure(self, fake_idaapi, monkeypatch):
+        def unavailable(_ea):
+            raise RuntimeError("ctree unavailable")
+
+        monkeypatch.setattr(comments, "decompile_checked", unavailable)
+        comments.set_comment(address="0x2", comment="update")
+        assert fake_idaapi == [(2, "update", False)]
+
     def test_pseudocode_mirror_success_writes_both(self, fake_idaapi, monkeypatch):
         cfunc = _FakeCFunc(
             entry_ea=0x401000,
