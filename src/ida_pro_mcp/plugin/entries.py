@@ -11,10 +11,10 @@ import ida_idaapi
 import ida_loader
 import ida_nalt
 import idautils
-import idc
 
 from .caches import cached_rows, invalidate_all
 from .elf_layout import ElfLayout, read_layout
+from .symbol_bounds import SymbolRange, SymbolRanges, avr_entry, ppc_ranges
 
 _layout = ElfLayout()
 
@@ -42,41 +42,16 @@ def object_size(ea: int) -> int | None:
     return None
 
 
-@dataclass(frozen=True)
-class SymbolRange:
-    """Read-only bounds when the AVR loader treated the ELF entry as a word address."""
-    start_ea: int
-    end_ea: int
-
-
 @cached_rows
-def _avr_entry() -> SymbolRange | None:
-    if not _layout.avr_entry:
-        return None
-    offset, length = _layout.avr_entry
-    start = ida_loader.get_fileregion_ea(offset)
-    if start == ida_idaapi.BADADDR or not ida_bytes.is_code(ida_bytes.get_flags(start)):
-        return None
-    width = ida_bytes.bytesize(start)
-    if width != 2 or length % width or ida_funcs.get_func(start) or not idc.get_name(start):
-        return None
-    end = start + length // width
-    # Confirm the extent using the loader's reverse mapping, also after rebasing.
-    if ida_loader.get_fileregion_offset(end - 1) != offset + length - width:
-        return None
-    # Some loaders create a spurious start in the middle of the true ELF
-    # entry. Never absorb an independent function defined in the database.
-    current = ida_funcs.get_next_func(start)
-    if current and current.start_ea < end and (
-        current.start_ea != ida_ida.inf_get_start_ea() or current.end_ea != end
-    ):
-        return None
-    return SymbolRange(start, end)
+def _symbols() -> SymbolRanges:
+    spans = ppc_ranges(_layout) if _layout.local_entries else []
+    if extra := avr_entry(_layout):
+        spans.append(extra)
+    return SymbolRanges(spans)
 
 
 def symbol_range(ea: int) -> SymbolRange | None:
-    span = _avr_entry()
-    return span if span and span.start_ea <= ea < span.end_ea else None
+    return _symbols().find(ea)
 
 
 @dataclass
@@ -93,6 +68,9 @@ def entry_map() -> Entries:
         start = ida_loader.get_fileregion_ea(global_offset)
         local = ida_loader.get_fileregion_ea(local_offset)
         if ida_idaapi.BADADDR in (start, local) or local - start != local_offset - global_offset:
+            continue
+        if start in _symbols().by_start:
+            result.local[start] = local
             continue
         head = ida_funcs.get_func(start)
         body = ida_funcs.get_func(local)
@@ -122,6 +100,16 @@ def body_address(start: int) -> int:
     return parts(start)[-1]
 
 
+def containing_functions(ea: int) -> tuple[int, ...]:
+    """Expand a shared tail to all its parents, preserving ordinary lookup for non-tails."""
+    chunk = ida_funcs.get_fchunk(ea)
+    if chunk and chunk.flags & ida_funcs.FUNC_TAIL:
+        parents = dict.fromkeys(canonical(start) for start in ida_funcs.func_parent_iterator_t(chunk))
+        if parents:
+            return tuple(parents)
+    return (ea,)
+
+
 def function_items(start: int) -> Iterator[int]:
     span = symbol_range(start)
     if span and span.start_ea == start:
@@ -134,24 +122,23 @@ def function_items(start: int) -> Iterator[int]:
 @cached_rows
 def _logical_starts() -> list[int]:
     split = entry_map().split
-    extra = _avr_entry()
+    extra = _symbols()
     starts = {
         ea for ea in idautils.Functions()
-        if ea not in split and not (extra and extra.start_ea <= ea < extra.end_ea)
+        if ea not in split and not extra.find(ea)
     }
-    if extra:
-        starts.add(extra.start_ea)
+    starts.update(extra.starts)
     return sorted(starts)
 
 
 def function_count() -> int:
-    if entry_map().split or _avr_entry():
+    if entry_map().split or _symbols().starts:
         return len(_logical_starts())
     return ida_funcs.get_func_qty()
 
 
 def function_start(index: int) -> int:
-    if entry_map().split or _avr_entry():
+    if entry_map().split or _symbols().starts:
         return _logical_starts()[index]
     return ida_funcs.getn_func(index).start_ea
 

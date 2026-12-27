@@ -23,11 +23,14 @@ from .functions import avr_calls, call_targets
 
 
 def _xref_for(addr: int, iscode: bool) -> Xref:
-    return Xref(
+    result = Xref(
         address=format_ea(addr),
         type="code" if iscode else "data",
         function=get_function(addr, raise_error=False),
     )
+    if iscode and len(parents := entries.containing_functions(addr)) > 1:
+        result["parents"] = [get_function(ea) for ea in parents]
+    return result
 
 
 @jsonrpc

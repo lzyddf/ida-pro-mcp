@@ -13,7 +13,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ida_pro_mcp.plugin import session
+import pytest
+
+from ida_pro_mcp.plugin import readiness, session
+from ida_pro_mcp.spawner.diagnostics import startup_warnings
 
 
 def _bootstrap_path() -> Path:
@@ -33,3 +36,26 @@ def test_bootstrap_script_advertises_session_id_arg():
     """The spawner relies on the script accepting ``--session-id``."""
     source = _bootstrap_path().read_text(encoding="utf-8")
     assert "--session-id" in source
+
+
+def test_waits_for_jobs_enqueued_during_completion(monkeypatch):
+    checks = iter([False, True])
+    monkeypatch.setattr(readiness.ida_auto, "auto_wait", lambda: True)
+    monkeypatch.setattr(readiness.ida_auto, "auto_is_ok", lambda: next(checks))
+    assert readiness.wait_for_analysis(10) == 2
+
+
+def test_cancelled_or_expired_analysis_never_publishes(monkeypatch):
+    monkeypatch.setattr(readiness.ida_auto, "auto_wait", lambda: False)
+    with pytest.raises(RuntimeError, match="cancelled"):
+        readiness.wait_for_analysis(10)
+    with pytest.raises(TimeoutError, match="still busy"):
+        readiness.wait_for_analysis(0)
+
+
+def test_startup_warning_scope_and_deduplication(tmp_path):
+    log = tmp_path / "session.log"
+    assert startup_warnings(log, 0) == ()
+    prior = b"warning: previous database\n"
+    log.write_bytes(prior + b"loading\n" + b"DATABASE IS CORRUPTED\n" * 3)
+    assert startup_warnings(log, len(prior)) == ("3x DATABASE IS CORRUPTED",)

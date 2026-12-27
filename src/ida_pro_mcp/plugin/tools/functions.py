@@ -57,7 +57,10 @@ def get_callees(function: FunctionTargetParam) -> list[Callee]:
 def call_targets(ea: int) -> list[int]:
     if not ida_bytes.is_code(ida_bytes.get_flags(ea)):
         return []
-    insn = idautils.DecodeInstruction(ea)
+    return decoded_targets(ea, idautils.DecodeInstruction(ea))
+
+
+def decoded_targets(ea: int, insn) -> list[int]:
     if insn is None or not ida_idp.is_call_insn(insn):
         return []
     targets = list(idautils.CodeRefsFrom(ea, 0))
@@ -90,17 +93,21 @@ def callees_at(start: int) -> list[Callee]:
     callees: dict[int, Callee] = {}
     for ea in entries.function_items(start):
         for target in call_targets(ea):
-            called = entries.symbol_range(target) or idaapi.get_func(target)
-            address = entries.canonical(called.start_ea) if called is not None else target
-            if address not in callees:
-                name = idc.get_name(address) or format_ea(address)
-                kind = "internal" if called is not None else "external"
-                callees[address] = Callee(address=format_ea(address), name=name, type=kind)
-            if address != target:
-                targets = callees[address].setdefault("alternate_targets", [])
-                if format_ea(target) not in targets:
-                    targets.append(format_ea(target))
+            add_callee(callees, target)
     return list(callees.values())
+
+
+def add_callee(callees: dict[int, Callee], target: int) -> None:
+    called = entries.symbol_range(target) or idaapi.get_func(target)
+    address = entries.canonical(called.start_ea) if called is not None else target
+    if address not in callees:
+        name = idc.get_name(address) or format_ea(address)
+        kind = "internal" if called is not None else "external"
+        callees[address] = Callee(address=format_ea(address), name=name, type=kind)
+    if address != target:
+        targets = callees[address].setdefault("alternate_targets", [])
+        if format_ea(target) not in targets:
+            targets.append(format_ea(target))
 
 
 @jsonrpc
@@ -120,9 +127,10 @@ def callers_at(target: int) -> list[Function]:
             insn = idautils.DecodeInstruction(caller_address)
             if insn is None or not ida_idp.is_call_insn(insn):
                 continue
-            func = make_function(caller_address, raise_error=False)
-            if func:
-                callers[func["address"]] = func
+            for parent in entries.containing_functions(caller_address):
+                func = make_function(parent, raise_error=False)
+                if func:
+                    callers[func["address"]] = func
     return list(callers.values())
 
 

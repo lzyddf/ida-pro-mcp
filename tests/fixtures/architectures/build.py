@@ -31,15 +31,23 @@ TARGETS = {
 
 
 def build(folder: Path) -> None:
-    for name, (target, flags) in TARGETS.items():
+    for name, (target, flags) in {**TARGETS, "sensor": TARGETS["avr"]}.items():
         obj = folder / (name + ".o")
-        opt = "-Oz" if name in {"msp430", "avr"} else "-O1"
+        opt = "-Oz" if target in {"msp430", "avr"} else "-O1"
+        source = "sensor.c" if name == "sensor" else "fixture.c"
         subprocess.run([
             "zig", "cc", "-target", target + "-freestanding-none", *flags, opt,
             "-g0", "-fno-pic", "-ffreestanding", "-fno-stack-protector",
             "-fno-optimize-sibling-calls", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-            "-c", "fixture.c", "-o", str(obj),
+            "-c", source, "-o", str(obj),
         ], cwd=ROOT, check=True)
+        if name == "sensor":
+            for text in (0, 0x1200):
+                subprocess.run([
+                    "zig", "ld.lld", "-e", "panel_start", "--image-base=0", f"-Ttext={text:#x}",
+                    "--section-start=.data=0x2400", "-o", str(folder / f"sensor-{text:x}.elf"), str(obj),
+                ], check=True)
+            continue
         # The second AVR link changes just the data addresses in the leaf's load instructions.
         for label in (("avr", "avrother") if name == "avr" else (name,)):
             placement = []

@@ -95,7 +95,7 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
         ``Content-Length`` larger than :data:`_MAX_REQUEST_BYTES` without
         reading gigabytes from a hostile peer.
 
-        Uses a short per-read timeout so we do not block forever when the
+        Uses a short total time budget so we do not block forever when the
         client already finished sending (e.g. bogus ``Content-Length`` but a
         small real payload, or an oversized header with an empty body).
         """
@@ -105,12 +105,16 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
         sock = self.connection
         old_timeout = sock.gettimeout()
         try:
-            sock.settimeout(0.05)
+            deadline = time.monotonic() + 0.05
             remaining = limit
             while remaining > 0:
+                budget = deadline - time.monotonic()
+                if budget <= 0:
+                    break
                 try:
-                    chunk = self.rfile.read(min(_READ_DISCARD_CHUNK, remaining))
-                except TimeoutError:
+                    sock.settimeout(budget)
+                    chunk = self.rfile.read1(min(_READ_DISCARD_CHUNK, remaining))
+                except OSError:
                     break
                 if not chunk:
                     break
@@ -142,35 +146,25 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
         self._send_json(make_error_response(code, message, request_id=request_id))
 
     def do_POST(self) -> None:
+        # Reject before parsing any JSON or dispatching. Even on 401, closing
+        # with unread request bytes can reset the socket on Windows.
+        raw_length = self.headers.get("Content-Length")
+        try:
+            content_length = int(raw_length) if raw_length is not None else None
+        except ValueError:
+            content_length = None
+
         token = self.server.rpc_token
         if token and not secrets.compare_digest(
             self.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()
         ):
             self.close_connection = True
+            self._discard_unread_body(content_length if content_length is not None else _MAX_REQUEST_BYTES)
             self.send_error(401, "Unauthorized")
             return
-        parsed = urlparse(self.path)
-        path_ok = parsed.path == HTTP_ENDPOINT_PATH
 
-        # Parse ``Content-Length`` before branching on path so wrong-endpoint
-        # replies still discard any body the client already sent.
-        raw_length = self.headers.get("Content-Length")
-        content_length: int | None = None
-        cl_parseable = False
-        if raw_length is not None:
-            try:
-                content_length = int(raw_length)
-                cl_parseable = True
-            except ValueError:
-                content_length = None
-
-        if not path_ok:
-            if not cl_parseable and raw_length is not None:
-                self._discard_body_best_effort_unknown_len()
-            elif cl_parseable and content_length is not None and content_length > 0:
-                self._discard_unread_body(content_length)
-            elif raw_length is None:
-                self._discard_body_best_effort_unknown_len()
+        if urlparse(self.path).path != HTTP_ENDPOINT_PATH:
+            self._discard_unread_body(content_length if content_length is not None else _MAX_REQUEST_BYTES)
             self._send_jsonrpc_error(JSONRPCErrorCode.INVALID_ENDPOINT, "Invalid endpoint")
             return
 
@@ -181,11 +175,10 @@ class JSONRPCRequestHandler(http.server.BaseHTTPRequestHandler):
         if raw_length is None:
             self._send_jsonrpc_error(JSONRPCErrorCode.INVALID_REQUEST, "Missing Content-Length header")
             return
-        if not cl_parseable:
+        if content_length is None:
             self._discard_body_best_effort_unknown_len()
             self._send_jsonrpc_error(JSONRPCErrorCode.INVALID_REQUEST, "Invalid Content-Length header")
             return
-        assert content_length is not None
         if content_length <= 0:
             self._send_jsonrpc_error(JSONRPCErrorCode.PARSE_ERROR, "Parse error: missing request body")
             return

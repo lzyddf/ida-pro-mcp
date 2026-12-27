@@ -19,6 +19,7 @@ def badaddr(monkeypatch):
 
 
 def test_outgoing_references_use_destination_and_allow_ordinary_flow(monkeypatch):
+    monkeypatch.setattr(xrefs.entries, "containing_functions", lambda ea: (ea,))
     code = SimpleNamespace(to=0x2000, iscode=True)
     data = SimpleNamespace(to=0x3000, iscode=False)
     flow = SimpleNamespace(to=0x1004, iscode=True)

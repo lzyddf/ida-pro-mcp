@@ -103,6 +103,8 @@ def test_function_page_only_materializes_requested_rows(monkeypatch):
 
 
 def test_listing_cache_refreshes_on_invalidation(monkeypatch):
+    monkeypatch.setattr(listings.ida_bytes, "get_flags", lambda _: 0)
+    monkeypatch.setattr(listings.ida_bytes, "is_code", bool)
     names = [(10, "one")]
     monkeypatch.setattr(listings.idautils, "Names", lambda: iter(names))
     monkeypatch.setattr(listings.idaapi, "get_func", lambda ea: None)
@@ -113,5 +115,28 @@ def test_listing_cache_refreshes_on_invalidation(monkeypatch):
         assert listings.global_rows()[0]["name"] == "one"
         invalidate_all()
         assert listings.global_rows()[0]["name"] == "two"
+    finally:
+        invalidate_all()
+
+
+def test_string_page_reads_only_requested_rows_then_reuses_them(monkeypatch):
+    reads = []
+
+    class Strings:
+        size = 40
+
+        def __getitem__(self, index):
+            reads.append(index)
+            return SimpleNamespace(ea=index, length=1)
+
+    monkeypatch.setattr(listings.idautils, "Strings", Strings)
+    invalidate_all()
+    try:
+        page = inspect.unwrap(listings.list_strings)
+        assert page(12, 2)["next_offset"] == 14
+        assert page(12, 2)["total"] == 40
+        assert reads == [12, 13]
+        assert page(0, 10, "ea=13,")["total"] == 1
+        assert sorted(reads) == list(range(40))
     finally:
         invalidate_all()

@@ -31,6 +31,7 @@ from ..plugin import session
 from ..plugin.session import SessionInfo
 from . import kill_switch
 from .coordination import Leases, check_input, session_lock
+from .diagnostics import startup_warnings
 from .idb_artifacts import artifacts, check_database_lock, database_base, fresh_import, recover_import
 from .locator import locate_idat
 from .process_env import build_spawn_env, hard_kill_signal, spawn_cwd_for
@@ -102,6 +103,7 @@ class OpenResult:
     log_file: str
     reused: bool
     recovery_backup: str | None = None
+    warnings: tuple[str, ...] = ()
 
 
 class Spawner:
@@ -185,6 +187,7 @@ class Spawner:
             if not bootstrap.is_file():
                 raise FileNotFoundError(bootstrap)
             ida_log = _ida_log_path(session_id)
+            log_offset = ida_log.stat().st_size if ida_log.exists() else 0
             stdio_log = _stdio_log_path(session_id)
 
             # IDA's ``-S`` argument bundles the script path + its argv into a
@@ -202,6 +205,7 @@ class Spawner:
             env.pop("IDA_MCP_AUTH_TOKEN", None)
             env["IDA_MCP_RPC_TOKEN"] = secrets.token_urlsafe(32)
             env["IDA_MCP_IDLE_TIMEOUT"] = str(self.idle_timeout)
+            env["IDA_MCP_ANALYSIS_TIMEOUT"] = str(max(0, deadline - time.monotonic()))
             env["IDA_MCP_FRESH"] = "1" if fresh else "0"
             if self.allowed_methods is not None:
                 env["IDA_MCP_ALLOWED_METHODS"] = ",".join(sorted(self.allowed_methods))
@@ -246,6 +250,7 @@ class Spawner:
             return OpenResult(
                 session=info, log_file=str(ida_log), reused=False,
                 recovery_backup=str(recovery) if recovery else None,
+                warnings=startup_warnings(ida_log, log_offset),
             )
 
     def renew(self, info: SessionInfo) -> None:

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 
 from ida_pro_mcp._tool_bridge import (
     Backend,
@@ -214,7 +215,8 @@ def test_open_close_registered_with_spawner():
     assert {"check_connection", "list_ida_sessions", "open_file", "close_file"} <= set(names)
     assert "reanalyse_file" not in names
     tools = {tool.name: tool for tool in _list_tools(mcp)}
-    assert list(tools["open_file"].inputSchema["properties"]) == ["path"]
+    assert list(tools["open_file"].inputSchema["properties"]) == ["path", "startup_timeout"]
+    assert tools["open_file"].inputSchema["required"] == ["path"]
     assert tools["close_file"].inputSchema.get("required", []) == []
     assert list(tools["close_file"].inputSchema["properties"]) == ["session"]
     assert "session" not in tools["convert_number"].inputSchema["properties"]
@@ -341,6 +343,14 @@ def test_open_file_returns_payload_with_log_and_reused_flag():
     assert payload["log_file"] == "/tmp/probe.ida.log"
     assert payload["reused"] is False
     assert spawner.seen == {"path": "/tmp/probe", "fresh": False, "timeout": None}
+    func("/tmp/probe", startup_timeout=1800)
+    assert spawner.seen["timeout"] == 1800
+    mcp = FastMCP("test", log_level="ERROR")
+    register_local_tools(mcp, backend=backend)
+    asyncio.run(mcp.call_tool("open_file", {"path": "/tmp/probe", "startup_timeout": 1200}))
+    assert spawner.seen["timeout"] == 1200
+    with pytest.raises(ToolError, match="startup_timeout"):
+        asyncio.run(mcp.call_tool("open_file", {"path": "/tmp/probe", "startup_timeout": 0}))
 
 
 def test_reanalyse_file_requests_fresh_analysis():
@@ -368,8 +378,9 @@ def test_reanalyse_file_requests_fresh_analysis():
         def __init__(self) -> None:
             self.fresh = False
 
-        def open(self, path, *, fresh=False):
+        def open(self, path, *, fresh=False, timeout=None):
             assert path == "/tmp/probe"
+            assert timeout == 1800
             self.fresh = fresh
             return _StubResult(session=info, log_file="/tmp/probe.ida.log", reused=False)
 
@@ -377,7 +388,7 @@ def test_reanalyse_file_requests_fresh_analysis():
     backend = Backend(dispatch=lambda *_a, **_k: None, list_sessions=lambda: [], spawner=spawner)
     func = build_reanalyse_file(backend)
     assert func is not None
-    assert func("/tmp/probe")["session_id"] == "probe-abcdef01"
+    assert func("/tmp/probe", startup_timeout=1800)["session_id"] == "probe-abcdef01"
     assert spawner.fresh is True
 
 

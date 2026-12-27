@@ -6,9 +6,10 @@
 
 代理会按需启动无界面的 `idat -A`，因此大模型能够端到端管理 IDA 生命周期：
 
-- `open_file(path)` 启动 `idat -A`，等待自动分析完成，并返回会话信息和 IDA 日志路径。如果同一个二进制文件已有活动会话，则直接复用。代理只通过 `IDA_PRO_HOME` 定位 `idat`，不提供逐次指定可执行文件或超时的工具参数。
+- `open_file(path)` 启动 `idat -A`，确认自动分析队列清空后返回会话信息和 IDA 日志路径。启动日志出现严重警告时，`warnings` 会附上去重摘要，请结合原始日志判断结果是否可用。如果同一个二进制文件已有活动会话，则直接复用。代理通过 `IDA_PRO_HOME` 定位 `idat`。
+- `open_file` 和 `reanalyse_file` 的默认启动等待为 600 秒。虚拟机或大文件可按次指定更长时间，例如 `open_file(path="/samples/app", startup_timeout=1800)`。MCP 客户端自身的等待时间需覆盖该调用。
 - `close_file(session=None)` 释放当前客户端的租约。还有其他租约时返回 `released=true, closed=false`。最后一个租约释放后请求 IDA 正常退出，若需强制关闭则返回 `graceful=false`。
-- `server_health()` 返回 IDA 版本、PID、数据库路径、处理器、自动分析和 Hex-Rays 状态。传入 `probe_function` 可用指定函数检查当前反编译能力。
+- `server_health()` 返回 IDA 版本、PID、数据库路径、处理器、自动分析和 Hex-Rays 状态。传入 `probe_function` 会实际执行反编译，大函数可能耗时数分钟。只检查存活时请省略该参数。可用 `probe_max_size=4096` 限制探测的函数大小，单位为 IDA 地址单元。超过限制时返回 `probe_skipped=true` 并保留上次探测状态。默认值 0 表示不限制。
 - `save_database()` 显式保存当前 IDB 并返回路径，需要 `--unsafe`。
 - `reanalyse_file(path)` 只接受原始二进制文件，需要 `--unsafe`。启动前检查 IDA 环境和数据库锁，暂存该输入的旧数据库。启动失败时恢复原件，成功保存新库后移除暂存的旧库。重分析成功会替换旧库中的人工修改。
 - 异常退出后重新打开文件，遇到未锁定的 `.id0` 时先保留组件副本。已有打包数据库时用上次保存的版本打开，否则交给 IDA 恢复。`recovery_backup` 指向保留的文件目录，便于核查未保存的改动。
@@ -112,7 +113,11 @@ ida-pro-mcp-headless session close --all --force
 | `get_call_graph(function, direction="callees", max_depth=2, max_nodes=100)` | 按 `callers`、`callees` 或 `both` 遍历，边从调用者指向被调用者。 |
 | `decompile_function_text`、`decompile_function` | 接受行偏移 `offset` 和行数 `count`，默认从第一行返回到末尾。 |
 
-每个 IDA 进程按需建立自己的内存 SQLite 索引，数据库写入后自动失效。首次构建会扫描函数。`get_index_status()` 可查询是否就绪，`index_functions(rebuild=True)` 可手工刷新。
+每个 IDA 进程按需维护自己的内存 SQLite 索引。修改数据库内容后索引自动失效，单独保存 IDB 会保留缓存。关闭会话后索引随进程释放。
+
+- `index_functions()` 建立地址、名称和大小索引。`get_index_status()` 的 `ready` 表示基础索引可用，`processed` 是已计算画像的函数数，`details_ready` 表示画像已全部计算。
+- 地址、名称、大小排序和过滤只计算所请求页面的画像。引用条件、按调用或基本块数量排序、相似度和完整比对可能需要计算全库画像。
+- 大库可重复调用 `index_functions(batch_size=512)`，直到 `details_ready` 为真。每批之间可处理其他请求，进度由同一 `generation` 下的 `processed` 和 `count` 表示。`full=True` 一次完成剩余工作。正数 `batch_size` 优先限制本次工作量。只在需要重新开始时传 `rebuild=True`。
 
 ```python
 query_functions(name_contains="parse", min_size=100, has_strings=True,
@@ -127,7 +132,7 @@ find_similar_functions(source_session="old", function="main",
 compare_types(left_session="old", right_session="new", name_contains="Header")
 ```
 
-使用 `open_file` 返回的会话 ID 替换示例中的 `old` 和 `new`。函数查询支持大小、字符串、多个被调符号和全局变量访问类型组合筛选。`compare_binaries` 优先匹配唯一符号名，再匹配唯一的指令字节摘要。编译布局或重定位变化也可能改变摘要。
+使用 `open_file` 返回的会话 ID 替换示例中的 `old` 和 `new`。`compare_binaries` 先配对同址且索引行完全相同的函数，再匹配唯一符号名和唯一指令字节摘要。缺失摘要或两侧仍有无法唯一配对的重复摘要时返回 `unknown`。编译布局或重定位变化也可能改变摘要。代理对最近一次比对保留有界缓存，翻页时校验双方会话和索引版本。
 
 `get_function_profile` 展示评分所用的特征。相似度采用加权多重集交并比，指令形态、控制流度数、字符串、常量和被调符号的权重依次为 5、3、2、1、1。两边均缺失的特征不计分。分数用于候选排序，精确字节比对结果见 `identical_bytes`。
 
@@ -136,7 +141,8 @@ compare_types(left_session="old", right_session="new", name_contains="Header")
 - `get_metadata()` 中的 `address_bits` 和原有 `bitness` 都表示 IDA 地址空间位宽。`pointer_bits` 是目标默认数据指针存储位宽，`ida_pointer_bits` 是 IDA 编译器设置中的宽度。嵌入式 ELF 的数据模型可能与 IDA 默认值不同。结构体字段按声明的指针宽度和字节序读取。
 - `code_byte_bits` 和 `data_byte_bits` 表示代码段及数据段每个地址单元的位数。`abi` 为 IDA 报告的 ABI 名，缺失时返回 `null`。函数 `size` 使用 IDA 地址单元，`get_function_profile` 的 `code_bytes` 统计实际参与摘要的八位字节数。缺失指令时 `digest_complete=false`，同名函数的字节比较可返回 `unknown`。
 - PowerPC64 ELFv2 的 `local_entry` 标明本地入口。函数级查询以全局入口归并，`get_callees` 的 `alternate_targets` 和 `get_xrefs_to` 的 `target` 保留实际调用地址。缺失原始文件、文件摘要不一致或缺少符号表时，仍可使用 IDA 自身的函数信息。
-- AVR ELF 直接调用缺少交叉引用时，按程序字地址和文件映射恢复目标。加载器遗漏的入口函数在可验证范围内标记为 `source="elf"`，仅用于只读分析。
+- AVR ELF 直接调用缺少交叉引用时，按程序字地址和文件映射恢复目标。对加载器拆开的 AVR 入口及缺失的 PowerPC64 ELFv2 函数，工具在可验证范围内返回 `source="elf"`。这些范围仅用于只读分析，写入操作仍需真实的 IDA 函数。
+- 共享尾块中的一次调用可能属于多个函数。`get_callers` 按所有父函数的逻辑入口去重。交叉引用仍保留单个 `function` 字段，共享归属时额外返回 `parents`。
 - `hexrays_initialized` 表示插件初始化成功。`hexrays_ready` 只有在实际反编译成功后为真。`decompiler_status` 区分 `not_checked`、`unverified`、`ready`、`unavailable`、`license_unavailable`、`unsupported_architecture` 和 `failed`。`last_decompilation` 记录最近一次尝试的地址、状态及错误。
 
 ## 交叉引用、字节搜索和控制流

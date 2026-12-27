@@ -144,3 +144,12 @@ def idaread(f: F) -> F:
         return _sync_call(functools.partial(f, *args, **kwargs), IDASafety.SAFE_READ)
 
     return wrapper  # type: ignore[return-value]
+
+
+def idapersist(f: F) -> F:
+    """Use write safety for persistence without invalidating unmodified analysis."""
+    @functools.wraps(f)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return _sync_call(functools.partial(f, *args, **kwargs), IDASafety.SAFE_WRITE)
+
+    return wrapper  # type: ignore[return-value]

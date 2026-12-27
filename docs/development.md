@@ -73,10 +73,10 @@ uv run pytest tests
 Spawner → idat -A → headless_bootstrap → 本机 JSON-RPC → get_metadata → 关闭会话
 ```
 
-准备一个**可丢弃的二进制文件副本**。IDA 可能在样本旁创建或更新 `.i64` / `.idb` 等数据库文件，不要直接使用唯一的生产样本。然后设置两个环境变量：
+测试把输入复制到独立的临时目录，验证新建、保存、关闭和重开，并核对输入摘要。通过下面两个环境变量选择安装和输入。
 
 - `IDA_PRO_HOME`：包含 `idat` / `idat.exe` 的真实 IDA 安装目录。
-- `IDA_PRO_MCP_INTEGRATION_BINARY`：可丢弃测试二进制的绝对路径。
+- `IDA_PRO_MCP_INTEGRATION_BINARY`：测试二进制的绝对路径。
 
 macOS / Linux：
 
@@ -98,7 +98,7 @@ uv run pytest tests/integration/test_live_ida.py -m integration
 
 ## 跨架构回归
 
-`tests/fixtures/architectures/samples.zip` 包含 20 个自行编译的 ELF 样本和一个 DOS COM 样本。AVR 额外链接了一份数据段地址不同的样本，用于检查机器码摘要。已有压缩包可在各平台直接测试。更新样本时使用 Zig 0.16 和 NASM 执行 `python tests/fixtures/architectures/build.py`。
+`tests/fixtures/architectures/samples.zip` 包含 22 个自行编译的 ELF 样本和一个 DOS COM 样本。AVR 包括数据段位置不同的样本和两个独立的传感器程序布局，用来检查宽字节、入口拆分和完整机器码摘要。更新样本时使用 Zig 0.16 和 NASM 执行 `python tests/fixtures/architectures/build.py`。
 
 在设置 `IDA_PRO_HOME` 后使用以下命令。每次测试都将样本解压到 pytest 的独立临时目录，验证保存和正常关闭。
 
@@ -114,6 +114,36 @@ uv run pytest tests/integration/test_architectures.py -ra
 ```
 
 测试覆盖 x86、ARM/Thumb、MIPS、PowerPC、RISC-V、SPARC、s390x、AVR、MSP430 和 16 位 DOS。当前安装缺少特定反编译器或 RV32 许可证时，测试会核对对应错误状态。全量运行时同时设置 `IDA_PRO_MCP_INTEGRATION_BINARY` 以覆盖独立冒烟测试。
+
+## 真实大型二进制回归
+
+测试读取 `IDA_PRO_MCP_LARGE_SAMPLES` 目录中的普通文件。请准备一个仅含待测原始二进制的目录，将数据库、报告和压缩包放在其他位置。[参考样本清单](../tests/fixtures/large/corpus.json) 记录了用过的文件版本和 SHA-256，也可以用其他构建或完全不同的二进制。测试离线运行，原始第三方文件和生成的 IDB 不进入仓库。
+
+使用[样本准备说明](../tests/fixtures/large/README.md)准备文件，设置对应版本的 `IDA_PRO_HOME`。计时示例见[大型二进制回归与性能对照](performance.md)。在 macOS 上运行以下命令。
+
+```sh
+export IDA_PRO_MCP_LARGE_SAMPLES="$PWD/tests/fixtures/large/inputs"
+export IDA_PRO_MCP_PAIR_BINARY="$IDA_PRO_MCP_LARGE_SAMPLES/cmake"
+export IDA_PRO_MCP_BENCH_DIR="$PWD/tests/fixtures/large/results/mac"
+uv run pytest tests/integration/test_large_binaries.py -s -ra
+```
+
+Windows PowerShell 可按安装版本分别运行。
+
+```powershell
+$env:IDA_PRO_MCP_LARGE_SAMPLES = (Resolve-Path 'tests/fixtures/large/inputs').Path
+$env:IDA_PRO_MCP_PAIR_BINARY = Join-Path $env:IDA_PRO_MCP_LARGE_SAMPLES 'cmake'
+foreach ($version in '9.0', '9.5') {
+    $env:IDA_PRO_HOME = "C:\Softwares\IDA Professional $version"
+    $env:IDA_PRO_MCP_BENCH_DIR = Join-Path $PWD "tests/fixtures/large/results/win-$version"
+    uv run pytest tests/integration/test_large_binaries.py -s -ra
+    if ($LASTEXITCODE -ne 0) { throw "IDA $version tests failed" }
+}
+```
+
+每个样本在单独的临时目录中分析。保存后再由独立的原生 IDAPython 脚本枚举共享尾块和调用关系，重开数据库后核对正反向调用及 ELFv2 入口。另设的 `IDA_PRO_MCP_PAIR_BINARY` 会用两份全新副本检查相同文件跨库比对。完整回归可在同一个终端继续设置 `IDA_PRO_MCP_ARCH_TESTS` 和 `IDA_PRO_MCP_INTEGRATION_BINARY`，运行 `uv run pytest tests -ra`。
+
+报告中 `index` 是基础索引耗时，`query_0` 包括首次按需计算，`remaining_profiles` 是分批补齐其余画像的耗时。比较旧版完整索引时，应合计这三项。内存分别记录冷开、索引前、基础索引后、全量画像后的工作进程驻留量。并行负载和 IDA 自动分析都会影响绝对时间，因此回归断言检查结果、索引版本和进度，不使用固定秒数判定性能。大型测试将启动等待设为 1,800 秒、RPC 等待设为 900 秒，服务的默认等待时间保持不变。
 
 ## 测试策略
 

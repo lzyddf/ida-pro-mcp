@@ -167,6 +167,12 @@ def build_convert_number(_backend: Backend) -> Callable[..., Any]:
     return convert_number
 
 
+StartupTimeout = Annotated[
+    float | None,
+    Field(gt=0, allow_inf_nan=False, description="Maximum seconds to wait for startup and initial analysis"),
+]
+
+
 def build_open_file(backend: Backend) -> Callable[..., dict[str, Any]] | None:
     """Build ``open_file`` if the *backend* has a spawner; else ``None``.
 
@@ -178,7 +184,7 @@ def build_open_file(backend: Backend) -> Callable[..., dict[str, Any]] | None:
     if spawner is None:
         return None
 
-    def open_file(path: str) -> dict[str, Any]:
+    def open_file(path: str, startup_timeout: StartupTimeout = None) -> dict[str, Any]:
         """Spawn a headless IDA Pro on *path* and return the new session info.
 
         The proxy locates ``idat`` via the ``IDA_PRO_HOME`` environment
@@ -190,25 +196,25 @@ def build_open_file(backend: Backend) -> Callable[..., dict[str, Any]] | None:
         path:
             Absolute path to a binary readable by IDA Pro.
         """
-        return _open_result_payload(spawner.open(path))
+        return _open_result_payload(spawner.open(path, timeout=startup_timeout))
 
     return open_file
 
 
-def build_reanalyse_file(backend: Backend) -> Callable[[str], dict[str, Any]] | None:
+def build_reanalyse_file(backend: Backend) -> Callable[..., dict[str, Any]] | None:
     """Build the destructive fresh-analysis tool when a spawner is available."""
     spawner = backend.spawner
     if spawner is None:
         return None
 
-    def reanalyse_file(path: str) -> dict[str, Any]:
+    def reanalyse_file(path: str, startup_timeout: StartupTimeout = None) -> dict[str, Any]:
         """Delete an existing IDA database for *path* and analyse it again.
 
         The operation is refused while the same binary has a live session.
         Existing ``.i64``/``.idb`` artifacts are permanently deleted, so this
         tool is available only when the proxy starts with ``--unsafe``.
         """
-        return _open_result_payload(spawner.open(path, fresh=True))
+        return _open_result_payload(spawner.open(path, fresh=True, timeout=startup_timeout))
 
     return reanalyse_file
 
@@ -217,6 +223,8 @@ def _open_result_payload(result: Any) -> dict[str, Any]:
     payload = result.session.to_dict()
     payload["log_file"] = result.log_file
     payload["reused"] = result.reused
+    if getattr(result, "warnings", ()):
+        payload["warnings"] = list(result.warnings)
     if getattr(result, "recovery_backup", None):
         payload["recovery_backup"] = result.recovery_backup
     return payload

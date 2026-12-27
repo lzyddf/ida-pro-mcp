@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from threading import Lock
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -13,23 +14,23 @@ from .plugin.tools._helpers import paginate
 _AUTO_NAME = re.compile(r"^(?:sub|loc|j_sub|nullsub)_[0-9a-f]+$", re.I)
 
 
-def _snapshot(dispatch, session: str) -> list[dict]:
+def _snapshot(dispatch, session: str) -> tuple[str, list[dict]]:
     rows = []
     generation = None
     offset = 0
     while True:
-        page = dispatch("query_functions", {"offset": offset, "count": 1000}, session)
+        page = dispatch("query_functions", {"offset": offset, "count": 4096}, session)
         if generation is not None and page["generation"] != generation:
             raise RuntimeError("Function index changed during comparison. Repeat the query.")
         generation = page["generation"]
         rows.extend(page["data"])
         offset = page["next_offset"]
         if offset is None:
-            return rows
+            return generation, rows
 
 
 def binary_changes(left: list[dict], right: list[dict], include_unchanged: bool) -> dict:
-    """Match unique names first, then unique exact instruction-byte digests."""
+    """Anchor identical rows before resolving unique names and exact byte digests."""
     before = {row["address"]: row for row in left}
     after = {row["address"]: row for row in right}
     changes = []
@@ -39,6 +40,13 @@ def binary_changes(left: list[dict], right: list[dict], include_unchanged: bool)
         counts[kind] += 1
         if kind != "unchanged" or include_unchanged:
             changes.append({"change": kind, "left": a, "right": b})
+
+    for address, a in list(before.items()):
+        b = after.get(address)
+        if b is not None and a == b:
+            record("unchanged" if a["digest"] else "unknown", a, b)
+            del before[address]
+            del after[address]
 
     for key in ("name", "digest"):
         left_counts = Counter(row[key] for row in before.values())
@@ -62,14 +70,47 @@ def binary_changes(left: list[dict], right: list[dict], include_unchanged: bool)
             record(kind, a, b)
             del before[address]
             del after[b["address"]]
+    # Duplicated code on both sides does not identify which instance moved.
+    ambiguous = {r["digest"] for r in before.values()} & {r["digest"] for r in after.values()}
+    ambiguous.discard("")
     for row in before.values():
-        record("removed", row, None)
+        record("unknown" if row["digest"] in ambiguous else "removed", row, None)
     for row in after.values():
-        record("added", None, row)
+        record("unknown" if row["digest"] in ambiguous else "added", None, row)
     return {"counts": dict(counts), "changes": changes}
 
 
+class ComparisonCache:
+    """Retain at most one bounded diff. Always revalidate both live sessions before use."""
+
+    def __init__(self, dispatch):
+        self.dispatch = dispatch
+        self.lock = Lock()
+        self.last = None
+
+    def _versions(self, left: str, right: str):
+        a = self.dispatch("get_index_status", {}, left)["generation"]
+        b = a if right == left else self.dispatch("get_index_status", {}, right)["generation"]
+        return a, b
+
+    def changes(self, left: str, right: str, include_unchanged: bool) -> dict:
+        key = left, right, include_unchanged
+        with self.lock:
+            cached = self.last
+        if cached and cached[0] == key and cached[1] == self._versions(left, right):
+            return cached[2]
+        a, before = _snapshot(self.dispatch, left)
+        b, after = (a, before) if left == right else _snapshot(self.dispatch, right)
+        result = binary_changes(before, after, include_unchanged)
+        if (a, b) != self._versions(left, right):
+            raise RuntimeError("Function index changed during comparison. Repeat the query.")
+        with self.lock:
+            self.last = (key, (a, b), result) if len(result["changes"]) <= 100_000 else None
+        return result
+
+
 def comparison_tools(dispatch):
+    cache = ComparisonCache(dispatch)
     def compare_functions(
         left_session: str, left_function: str, right_session: str, right_function: str,
     ) -> dict[str, Any]:
@@ -95,10 +136,8 @@ def comparison_tools(dispatch):
         left_session: str, right_session: str, include_unchanged: bool = False,
         offset: Annotated[int, Field(ge=0)] = 0, count: Annotated[int, Field(ge=0)] = 100,
     ) -> dict[str, Any]:
-        """Compare indexed functions by unique symbol or exact code digest. Page the changes."""
-        diff = binary_changes(
-            _snapshot(dispatch, left_session), _snapshot(dispatch, right_session), include_unchanged
-        )
+        """Compare functions by identical rows, unique symbols and digests. Ambiguities are unknown."""
+        diff = cache.changes(left_session, right_session, include_unchanged)
         return {"counts": diff["counts"], **paginate(diff["changes"], offset, count)}
 
     def compare_types(

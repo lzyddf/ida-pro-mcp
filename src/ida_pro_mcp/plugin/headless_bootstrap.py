@@ -54,6 +54,7 @@ import idc
 
 from ida_pro_mcp.plugin import entries, idb_hooks, rpc_registry, session
 from ida_pro_mcp.plugin.http_server import Server
+from ida_pro_mcp.plugin.readiness import wait_for_analysis
 from ida_pro_mcp.plugin.tools import load_tools
 from ida_pro_mcp.spawner import kill_switch
 from ida_pro_mcp.spawner.coordination import idle_expired
@@ -133,7 +134,8 @@ def _wait_for_analysis() -> None:
     scripts, so we use it verbatim.
     """
     _log.info("auto_wait: waiting for analysis to complete")
-    idc.auto_wait()
+    passes = wait_for_analysis(float(os.environ.get("IDA_MCP_ANALYSIS_TIMEOUT", "600")))
+    _log.info("auto-analysis queues drained after %d pass(es)", passes)
 
 
 def _bind_server() -> Server:
@@ -220,7 +222,11 @@ def main(argv: list[str] | None = None) -> None:
     load_tools()
     if "IDA_MCP_ALLOWED_METHODS" in os.environ:
         rpc_registry.allowed_methods = frozenset(os.environ["IDA_MCP_ALLOWED_METHODS"].split(","))
-    _wait_for_analysis()
+    try:
+        _wait_for_analysis()
+    except (RuntimeError, TimeoutError) as exc:
+        _abort(None, str(exc))
+        return
     entries.initialize()
 
     try:

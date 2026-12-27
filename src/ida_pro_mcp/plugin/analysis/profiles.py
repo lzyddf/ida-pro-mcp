@@ -1,7 +1,6 @@
 """Extract stable function features on the IDA main thread, without decompiling."""
 from __future__ import annotations
 
-import hashlib
 from collections import Counter
 
 import ida_xref
@@ -9,20 +8,18 @@ import idaapi
 import idautils
 import idc
 
-from ..errors import IDAError
 from ..funcs import get_analysis_func, get_function
-from ..memory import read_instruction
 from ..tools.control_flow import basic_blocks
-from ..tools.functions import callees_at
+from ..tools.functions import add_callee, decoded_targets
+from .digest import InstructionDigest
 from .evidence import code_items, string_index
 
 
 def profile(ea: int) -> dict:
     function = get_function(ea)
     start = int(function["address"], 16)
-    digest = hashlib.sha256()
-    complete = True
-    code_bytes = 0
+    digest = InstructionDigest()
+    callees = {}
     instructions: Counter[str] = Counter()
     values: set[str] = set()
     strings: set[str] = set()
@@ -31,15 +28,11 @@ def profile(ea: int) -> dict:
     for address in code_items(start):
         insn = idautils.DecodeInstruction(address)
         if insn is None:
-            complete = False
+            digest.valid = False
             continue
-        if complete:
-            try:
-                raw = read_instruction(address, insn.size)
-                digest.update(raw)
-                code_bytes += len(raw)
-            except IDAError:
-                complete = False
+        digest.append(address, insn.size)
+        for target in decoded_targets(address, insn):
+            add_callee(callees, target)
         operands = []
         for operand in insn:
             if operand.type == idaapi.o_void:
@@ -47,7 +40,9 @@ def profile(ea: int) -> dict:
             operands.append(str(operand.type))
             if operand.type == idaapi.o_imm:
                 values.add(hex(operand.value))
-        mnemonic = idc.print_insn_mnem(address).lower()
+        # Rendering the disassembly can create or remove automatic names and
+        # fire IDB hooks mid-index. Read the decoded processor identity instead.
+        mnemonic = (insn.get_canon_mnem() or f"itype_{insn.itype}").lower()
         instructions[f"{mnemonic} {','.join(operands)}"] += 1
         for ref in idautils.XrefsFrom(address, ida_xref.XREF_DATA):
             if ref.to in literals:
@@ -56,16 +51,17 @@ def profile(ea: int) -> dict:
                 access = {ida_xref.dr_R: "read", ida_xref.dr_W: "write"}.get(ref.type, "address")
                 globals_used.add((name, access))
 
+    digest.flush()
     flow = Counter(
         f"{len(block['predecessors'])}:{len(block['successors'])}"
         for block in basic_blocks(get_analysis_func(start))
     )
     return {
         **function,
-        "digest": digest.hexdigest() if complete and instructions else "",
-        "digest_complete": complete and bool(instructions),
-        "code_bytes": code_bytes if complete else None,
+        "digest": digest.digest.hexdigest() if digest.valid and instructions else "",
+        "digest_complete": digest.valid and bool(instructions),
+        "code_bytes": digest.size if digest.valid else None,
         "instructions": dict(instructions), "flow": dict(flow),
         "constants": sorted(values), "strings": sorted(strings), "globals": sorted(globals_used),
-        "callees": sorted({callee["name"] for callee in callees_at(start)}),
+        "callees": sorted({callee["name"] for callee in callees.values()}),
     }

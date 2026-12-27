@@ -27,6 +27,24 @@ def _inline_execute_sync(monkeypatch):
 
 
 class TestSafetyGuard:
+    def test_save_preserves_analysis_but_failed_edits_invalidate(self, monkeypatch):
+        from ida_pro_mcp.plugin.tools import database
+
+        invalidations = []
+        monkeypatch.setattr(ida_sync, "invalidate_all", lambda: invalidations.append(1))
+        monkeypatch.setattr(database.ida_loader, "save_database", lambda *_: True)
+        monkeypatch.setattr(database.idc, "get_idb_path", lambda: "analysis.i64")
+        assert database.save_database() == "analysis.i64"
+        assert not invalidations
+
+        @ida_sync.idawrite
+        def edit():
+            raise ValueError("partial")
+
+        with pytest.raises(ValueError, match="partial"):
+            edit()
+        assert invalidations == [1]
+
     def test_unsupported_safety_raises(self):
         def _f() -> int:
             return 0

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 
+import ida_bytes
 import ida_nalt
 import ida_segment
 import ida_typeinf
@@ -66,7 +67,8 @@ def global_rows() -> list[Global]:
     return [
         Global(address=format_ea(addr), name=name)
         for addr, name in idautils.Names()
-        if not idaapi.get_func(addr) and not entries.symbol_range(addr)
+        if not ida_bytes.is_code(ida_bytes.get_flags(addr))
+        and not idaapi.get_func(addr) and not entries.symbol_range(addr)
     ]
 
 
@@ -111,22 +113,53 @@ def list_strings(
     filter: FilterParam = "",
 ) -> Page[String]:
     """List strings in the database (paginated, optionally filtered)"""
+    table = _strings()
+    if not filter and not table.incomplete:
+        try:
+            return indexed_page(table.source.size, offset, count, table.row)
+        except LookupError:
+            # A loader can include invalid entries. Compact them just as a
+            # full enumeration would, retaining consistent paging thereafter.
+            table.incomplete = True
     return paginate(substring_filter(string_rows(), filter, "string"), offset, count)
+
+
+class _StringTable:
+    def __init__(self):
+        self.source = idautils.Strings()
+        self.decoded: dict[int, String] = {}
+        self.incomplete = False
+
+    def row(self, index: int) -> String:
+        if index not in self.decoded:
+            item = self.source[index]
+            if item is None:
+                raise LookupError(index)
+            try:
+                text = str(item)
+            except Exception as exc:
+                logger.debug("failed to decode string at %#x: %s", item.ea, exc)
+                raise LookupError(index) from exc
+            if not text:
+                raise LookupError(index)
+            self.decoded[index] = String(address=format_ea(item.ea), length=item.length, string=text)
+        return self.decoded[index]
+
+
+@cached_rows
+def _strings() -> _StringTable:
+    return _StringTable()
 
 
 @cached_rows
 def string_rows() -> list[String]:
+    table = _strings()
     strings: list[String] = []
-    for item in idautils.Strings():
-        if item is None:
-            continue
+    for index in range(table.source.size):
         try:
-            text = str(item)
-        except Exception as exc:
-            logger.debug("failed to decode string at %#x: %s", item.ea, exc)
-            continue
-        if text:
-            strings.append(String(address=format_ea(item.ea), length=item.length, string=text))
+            strings.append(table.row(index))
+        except LookupError:
+            table.incomplete = True
     return strings
 
 

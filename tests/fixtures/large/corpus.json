@@ -1,0 +1,62 @@
+[
+  {
+    "name": "cmake",
+    "build": "CMake 4.3.2",
+    "arch": "ARM64",
+    "source_file": "cmake",
+    "sha256": "ac1172eecbecdeb1a2100e99e049294becd282a46f81fd575004c72f96de4be8"
+  },
+  {
+    "name": "codec",
+    "build": "FFmpeg 9.1 libavcodec",
+    "arch": "ARM64",
+    "source_file": "libavcodec.63.24.100.dylib",
+    "sha256": "9860b8c06eb86cf4c7c5ec458711007f8b17cb33f01ccccc5adeb61a46251409"
+  },
+  {
+    "name": "git.elf",
+    "build": "Git 2.47.3",
+    "arch": "PPC64LE",
+    "source_file": "git",
+    "sha256": "1d015c622a65a873f86ac199fa5d434d221f48990fd224e1cb4800ee98b82ad6",
+    "package": "https://deb.debian.org/debian/pool/main/g/git/git_2.47.3-0+deb13u1_ppc64el.deb"
+  },
+  {
+    "name": "mips.elf",
+    "build": "SQLite 3.40.1",
+    "arch": "MIPS64EL",
+    "source_file": "libsqlite3.so.0.8.6",
+    "sha256": "35ff14171632d3115a8c0de7a4753d465e50c1a5182b32ad94528998935f9ed8",
+    "package": "https://deb.debian.org/debian/pool/main/s/sqlite3/libsqlite3-0_3.40.1-2+deb12u2_mips64el.deb"
+  },
+  {
+    "name": "ppc.elf",
+    "build": "SQLite 3.46.1",
+    "arch": "PPC64LE",
+    "source_file": "libsqlite3.so.0.8.6",
+    "sha256": "a546b858c8692e7735fddbbdd57ab338f5d25ea06dafab1dabcb653900ba6ff6",
+    "package": "https://deb.debian.org/debian/pool/main/s/sqlite3/libsqlite3-0_3.46.1-7+deb13u2_ppc64el.deb"
+  },
+  {
+    "name": "python312.dll",
+    "build": "CPython 3.12.9",
+    "arch": "x64",
+    "source_file": "python312.dll",
+    "sha256": "b6227a506a9963e7c8182785a54e14a193af51f7b277a61dda04492b499f49ad"
+  },
+  {
+    "name": "rv.elf",
+    "build": "SQLite 3.46.1",
+    "arch": "RV64",
+    "source_file": "libsqlite3.so.0.8.6",
+    "sha256": "24b82fa35b017e8dc9963fce562935361d039e4583c7d70d0f9a0602be6dd1f3",
+    "package": "https://deb.debian.org/debian/pool/main/s/sqlite3/libsqlite3-0_3.46.1-7+deb13u2_riscv64.deb"
+  },
+  {
+    "name": "uv",
+    "build": "uv 0.11.7",
+    "arch": "ARM64",
+    "source_file": "uv",
+    "sha256": "a0d65a7e47ab5ae2a528e344184ce1ce916f52fe09a8f7cdbdb114dfc77777d2"
+  }
+]

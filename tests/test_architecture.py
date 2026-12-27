@@ -11,9 +11,10 @@ import pytest
 from ida_pro_mcp.comparison import binary_changes
 from ida_pro_mcp.plugin import decomp, entries, memory, ranges
 from ida_pro_mcp.plugin.analysis import profiles
-from ida_pro_mcp.plugin.elf_layout import ElfLayout, parse_layout, read_layout
+from ida_pro_mcp.plugin.elf_layout import ElfLayout, _msp430_pointer_bits, parse_layout, read_layout
 from ida_pro_mcp.plugin.errors import IDAError
 from ida_pro_mcp.plugin.tools import functions
+from ida_pro_mcp.plugin.tools.database import server_health
 from ida_pro_mcp.plugin.tools.structures import _read_member_value
 
 
@@ -31,7 +32,6 @@ def test_incomplete_profile_cannot_be_classified_as_unchanged(monkeypatch):
     monkeypatch.setattr(profiles, "get_function", lambda ea: row)
     monkeypatch.setattr(profiles, "code_items", lambda start: [start, start + 1])
     monkeypatch.setattr(profiles, "string_index", dict)
-    monkeypatch.setattr(profiles, "callees_at", lambda _: [])
     monkeypatch.setattr(profiles, "basic_blocks", lambda _: [])
     monkeypatch.setattr(profiles, "get_analysis_func", lambda ea: SimpleNamespace(start_ea=ea))
     monkeypatch.setattr(profiles.idautils, "DecodeInstruction", lambda _: None)
@@ -56,6 +56,7 @@ def test_pointer_width_is_a_property_of_the_member(monkeypatch, size, order):
 
 
 def test_callers_cover_referenced_interior_heads(monkeypatch):
+    monkeypatch.setattr(entries.ida_funcs, "get_fchunk", lambda _: None)
     monkeypatch.setattr(entries.idautils, "FuncItems", lambda _: [0x400, 0x404, 0x408])
     monkeypatch.setattr(entries.ida_bytes, "has_xref", bool)
     monkeypatch.setattr(entries.ida_bytes, "get_flags", lambda address: address != 0x404)
@@ -71,6 +72,41 @@ def test_callers_cover_referenced_interior_heads(monkeypatch):
 @pytest.mark.parametrize("bad", [b"", b"\x7fELF" + bytes(100), b"\x7fELF\x02\x01" + b"\xff" * 100])
 def test_invalid_elf_layout_falls_back_to_database(bad):
     assert parse_layout(bad) == ElfLayout()
+
+
+def test_attributes_can_follow_large_unknown_vendor_and_other_scopes():
+    def block(payload):
+        return (len(payload) + 4).to_bytes(4, "little") + payload
+
+    def subsection(kind, fields):
+        return bytes([kind]) + (len(fields) + 5).to_bytes(4, "little") + fields
+
+    header = b"A" + block(b"another\0" + bytes(2048))
+    for model, bits in [(1, 16), (2, 32), (3, 32)]:
+        vendor = b"mspabi\0" + subsection(2, b"\x08\x01") + subsection(1, bytes([4, 1, 8, model]))
+        data = header + block(vendor)
+        assert _msp430_pointer_bits(data) == bits
+        assert _msp430_pointer_bits(data[:-1]) is None
+        assert _msp430_pointer_bits(data, end=len(header)) is None
+    assert _msp430_pointer_bits(b"A" + bytes(4)) is None
+
+
+def test_instruction_digest_joins_runs_but_skips_gaps(monkeypatch):
+    from ida_pro_mcp.plugin.analysis import digest
+
+    reads = []
+
+    def read(ea, units):
+        reads.append((ea, units))
+        return bytes(range(ea, ea + units))
+
+    monkeypatch.setattr(digest, "read_instruction", read)
+    state = digest.InstructionDigest()
+    for ea, size in [(0, 2), (2, 3), (9, 1)]:
+        state.append(ea, size)
+    state.flush()
+    assert reads == [(0, 5), (9, 1)]
+    assert state.size == 6 and state.digest.digest() == hashlib.sha256(bytes([0, 1, 2, 3, 4, 9])).digest()
 
 
 def test_local_entry_requires_two_contiguous_parts(monkeypatch):
@@ -94,7 +130,7 @@ def test_fixture_layouts_are_readable_without_an_ida_license(tmp_path):
     bundle = Path(__file__).parent / "fixtures" / "architectures" / "samples.zip"
     with ZipFile(bundle) as samples:
         assert samples.testzip() is None
-        assert len(samples.namelist()) == 21
+        assert len(samples.namelist()) == 23
         for filename in ("ppc64be.elf", "ppc64le.elf"):
             data = samples.read(filename)
             layout = parse_layout(data)
@@ -132,3 +168,23 @@ def test_hexrays_initialization_is_distinct_from_usable_license(monkeypatch):
     decomp.decompile_checked(0x2000)
     assert decomp.decompiler_status() == "ready"
     assert decomp.last_decompilation() == {"address": "0x2000", "status": "ready", "error": None}
+
+
+def test_large_health_probe_can_be_skipped_without_faking_a_success(monkeypatch):
+    import inspect
+
+    from ida_pro_mcp.plugin.tools import database
+
+    monkeypatch.setattr(database, "get_analysis_func", lambda _: SimpleNamespace(start_ea=9))
+    monkeypatch.setattr(database, "get_function", lambda _: {"size": "0x10000"})
+    monkeypatch.setattr(database.ida_auto, "auto_is_ok", lambda: True)
+    monkeypatch.setattr(database.ida_ida, "inf_get_procname", lambda: "test")
+    monkeypatch.setattr(database.idaapi, "get_kernel_version", lambda: "9")
+    monkeypatch.setattr(database.idc, "get_idb_path", lambda: "test")
+    monkeypatch.setattr(decomp, "initialize_decompiler", lambda: True)
+    monkeypatch.setattr(decomp, "_status", "unverified")
+    monkeypatch.setattr(decomp, "_last_attempt", None)
+    monkeypatch.setattr(decomp, "decompile_checked", lambda _: pytest.fail("unexpected decompilation"))
+    health = inspect.unwrap(server_health)("big", probe_max_size=1024)
+    assert health["probe_skipped"] and not health["hexrays_ready"]
+    assert health["last_decompilation"] is None

@@ -75,7 +75,7 @@ def constants(start: int) -> list[dict[str, str]]:
 def global_names(start: int) -> dict[str, str]:
     result = {}
     for ea in sorted(data_targets(start)):
-        if ida_funcs.get_func(ea) is not None or ea in string_index():
+        if ida_bytes.is_code(ida_bytes.get_flags(ea)) or ida_funcs.get_func(ea) is not None or ea in string_index():
             continue
         name = idc.get_name(ea)
         if name:

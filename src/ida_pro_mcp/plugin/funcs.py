@@ -34,10 +34,13 @@ def get_function(address: int, *, raise_error: bool = True) -> Function | None:
     repeat the null check.
     """
     if span := entries.symbol_range(address):
-        return Function(
+        result = Function(
             address=format_ea(span.start_ea), name=idaapi.get_name(span.start_ea),
             size=format_hex(span.end_ea - span.start_ea), source="elf",
         )
+        if (local := entries.entry_map().local.get(span.start_ea)) is not None:
+            result["local_entry"] = format_ea(local)
+        return result
     fn = idaapi.get_func(address)
     if fn is None:
         if raise_error:

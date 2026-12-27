@@ -36,3 +36,5 @@ Thumbs.db
 *.id2
 *.til
 *.elf
+/tests/fixtures/large/inputs/
+/tests/fixtures/large/results/

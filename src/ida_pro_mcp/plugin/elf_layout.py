@@ -26,22 +26,39 @@ class ElfLayout:
     avr_sections: list[tuple[int, int, int]] = field(default_factory=list)
     data_pointer_bits: int | None = None
     object_sizes: dict[int, int] = field(default_factory=dict)
+    function_sizes: dict[int, int] = field(default_factory=dict)
     avr_entry: tuple[int, int] | None = None
+    avr_entry_digest: bytes | None = None
 
 
-def _msp430_pointer_bits(attributes: bytes) -> int | None:
-    """Read Tag_Data_Model from the MSPABI file attributes, when declared."""
-    if not attributes.startswith(b"A") or attributes[5:13] != b"mspabi\x00\x01":
+def _msp430_pointer_bits(data: bytes | mmap.mmap, start: int = 0, end: int | None = None) -> int | None:
+    """Walk bounded vendor and file subsections without copying the attribute section."""
+    end = len(data) if end is None else end
+    if start >= end or data[start] != ord("A"):
         return None
-    end = min(len(attributes), 12 + int.from_bytes(attributes[13:17], "little"))
-    # Known MSPABI integer attributes have one-byte tags and values. Stop
-    # on other encodings rather than interpreting an unknown attribute as size.
-    for pos in range(17, end - 1, 2):
-        tag, value = attributes[pos:pos + 2]
-        if tag == 8:
-            return {1: 16, 2: 32, 3: 32}.get(value)
-        if tag not in {4, 6, 10} or value >= 128:
-            break
+    pos = start + 1
+    while pos + 4 <= end:
+        stop = pos + int.from_bytes(data[pos:pos + 4], "little")
+        if stop <= pos + 4 or stop > end:
+            return None
+        vendor = pos + 4
+        pos = stop
+        if vendor + 7 > stop or data[vendor:vendor + 7] != b"mspabi\0":
+            continue
+        sub = vendor + 7
+        while sub + 5 <= stop:
+            kind = data[sub]
+            limit = sub + int.from_bytes(data[sub + 1:sub + 5], "little")
+            if limit < sub + 5 or limit > stop:
+                break
+            if kind == 1:
+                for attr in range(sub + 5, limit - 1, 2):
+                    tag, value = data[attr:attr + 2]
+                    if tag == 8:
+                        return {1: 16, 2: 32, 3: 32}.get(value)
+                    if tag not in {4, 6, 10} or value >= 128:
+                        break
+            sub = limit
     return None
 
 
@@ -68,7 +85,7 @@ def parse_layout(data: bytes | mmap.mmap) -> ElfLayout:
             layout.avr_sections.append((va, size, offset))
             layout.data_pointer_bits = 16
         elif machine == EM_MSP430 and kind == SHT_MSP430_ATTRIBUTES:
-            layout.data_pointer_bits = _msp430_pointer_bits(data[offset:offset + min(size, 1024)])
+            layout.data_pointer_bits = _msp430_pointer_bits(data, offset, offset + size) or layout.data_pointer_bits
         if kind not in (SHT_SYMTAB, SHT_DYNSYM):
             continue
         symbol = struct.Struct(order + ("IBBHQQ" if wide else "IIIBBH"))
@@ -94,8 +111,11 @@ def parse_layout(data: bytes | mmap.mmap) -> ElfLayout:
                 layout.object_sizes[entry] = length
             if info & 15 != 2 or not owner[2] & SHF_EXECINSTR:
                 continue
+            if machine in (EM_AVR, EM_PPC64) and length and within + length <= owner[5]:
+                layout.function_sizes[entry] = min(length, layout.function_sizes.get(entry, length))
             if machine == EM_AVR and address == fields[3] and length and within + length <= owner[5]:
                 layout.avr_entry = (entry, length)
+                layout.avr_entry_digest = hashlib.sha256(memoryview(data)[entry:entry + length]).digest()
             elif machine == EM_PPC64 and wide and flags & 3 == 2:
                 # ELFv2 STO_PPC64_LOCAL is encoded in the top three st_other bits.
                 delta = (1 << (other >> 5)) & ~3

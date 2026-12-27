@@ -101,18 +101,12 @@ register_invalidator(_demangled_cache.invalidate)
 def lookup_function_ea_by_name(name: str) -> int:
     """Resolve a function EA by name, falling back to demangled lookup.
 
-    Demangled lookups consult :class:`_DemangledNameCache`; on a cache miss
-    the cache is invalidated and rebuilt once in case a recent rename made
-    the cached map stale.
+    Writes and IDB hooks invalidate the mapping. A miss alone is not evidence
+    of a database change, particularly in a batch containing many candidates.
     """
     ea = resolve_name_ea(name)
     if ea is not None:
         return ea
-    mapping = _demangled_cache.get()
-    if name in mapping:
-        return mapping[name]
-
-    _demangled_cache.invalidate()
     mapping = _demangled_cache.get()
     if name in mapping:
         return mapping[name]

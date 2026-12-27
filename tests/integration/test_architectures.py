@@ -11,6 +11,7 @@ import pytest
 
 from ida_pro_mcp.client import IDARpcClient
 from ida_pro_mcp.comparison import comparison_tools
+from ida_pro_mcp.plugin.elf_layout import parse_layout
 from ida_pro_mcp.plugin.jsonrpc import RemoteJSONRPCError
 from ida_pro_mcp.session_registry import SessionRegistry
 from ida_pro_mcp.spawner import Spawner
@@ -41,6 +42,20 @@ def database(tmp_path: Path, filename: str):
         assert spawner.close(info.session_id, timeout=15)
         assert Path(info.idb_path).is_file()
         assert path.read_bytes() == sample
+
+
+@pytest.mark.parametrize("filename", ["sensor-0.elf", "sensor-1200.elf"])
+def test_avr_split_entry_matches_entire_elf_symbol(tmp_path, filename):
+    with database(tmp_path, filename) as (client, info):
+        raw = Path(info.input_file).read_bytes()
+        offset, length = parse_layout(raw).avr_entry
+        functions = client.call("list_functions", {"count": 0})
+        assert {fn["name"] for fn in functions["data"]} == {"scale_value", "integrate", "average", "panel_start"}
+        assert functions["total"] == 4
+        profile = client.call("get_function_profile", {"function": "panel_start"})
+        assert profile["digest_complete"] and profile["code_bytes"] == length
+        assert profile["digest"] == hashlib.sha256(raw[offset:offset + length]).hexdigest()
+        assert set(profile["callees"]) == {"average", "integrate"}
 
 
 def test_avr_wide_code_bytes_and_comparison(tmp_path):

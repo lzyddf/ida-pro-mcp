@@ -16,16 +16,21 @@ from .listings import _format_local_type, type_by_ordinal, type_index
 
 @jsonrpc
 @idaread
-def index_functions(rebuild: bool = False) -> dict[str, Any]:
-    """Build or refresh the current IDB's in-memory SQLite function index."""
-    get_index(rebuild=rebuild)
+def index_functions(
+    rebuild: bool = False, full: bool = False,
+    batch_size: Annotated[int, Doc("Build at most this many remaining profiles, zero for no limit", ge=0)] = 0,
+) -> dict[str, Any]:
+    """Index addresses, names and sizes. Use full or a positive batch_size to precompute profiles."""
+    index = get_index(rebuild=rebuild)
+    if full or batch_size:
+        index.populate(batch_size)
     return index_status()
 
 
 @jsonrpc
 @idaread
 def get_index_status() -> dict[str, Any]:
-    """Return index readiness, function count, and snapshot generation without building the index."""
+    """Report metadata readiness, processed profiles, details_ready, count and generation."""
     return index_status()
 
 

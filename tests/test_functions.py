@@ -25,6 +25,7 @@ def test_function_payload_uses_canonical_start_address(monkeypatch):
 
 
 def test_get_callers_deduplicates_by_canonical_function(monkeypatch):
+    monkeypatch.setattr(funcs.ida_funcs, "get_fchunk", lambda _: None)
     monkeypatch.setattr(
         functions,
         "get_analysis_func",
@@ -46,6 +47,27 @@ def test_get_callers_deduplicates_by_canonical_function(monkeypatch):
 
     raw_get_callers = inspect.unwrap(functions.get_callers)
     assert raw_get_callers("main") == [caller]
+
+
+def test_callers_from_shared_tail_include_all_parents(monkeypatch):
+    from ida_pro_mcp.plugin.tools import xrefs
+
+    tail = SimpleNamespace(flags=16)
+    monkeypatch.setattr(funcs.ida_funcs, "get_fchunk", lambda _: tail)
+    monkeypatch.setattr(funcs.ida_funcs, "FUNC_TAIL", 16)
+    monkeypatch.setattr(funcs.ida_funcs, "func_parent_iterator_t", lambda _: iter([5, 8, 5]))
+    monkeypatch.setattr(functions.entries, "call_destinations", lambda _: [100])
+    monkeypatch.setattr(functions.idautils, "CodeRefsTo", lambda *_: [20, 21])
+    monkeypatch.setattr(functions.idautils, "DecodeInstruction", lambda ea: ea)
+    monkeypatch.setattr(functions.ida_idp, "is_call_insn", lambda _: True)
+
+    def lookup(ea, **_):
+        return {"address": hex(ea if ea in (5, 8) else 5), "name": "fn", "size": "0x8"}
+
+    monkeypatch.setattr(functions, "make_function", lookup)
+    monkeypatch.setattr(xrefs, "get_function", lookup)
+    assert functions.callers_at(100) == [lookup(5), lookup(8)]
+    assert xrefs._xref_for(20, True)["parents"] == [lookup(5), lookup(8)]
 
 
 def test_get_callees_uses_processor_call_detection(monkeypatch):

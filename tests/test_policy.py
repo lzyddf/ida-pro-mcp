@@ -83,8 +83,10 @@ def test_private_worker_token_and_rpc_policy(tmp_path, monkeypatch):
     thread = threading.Thread(target=server.serve_in_current_thread)
     thread.start()
     try:
-        with pytest.raises(IDARpcTransportError, match="401"):
-            IDARpcClient(host=info.host, port=info.port).call("example", {})
+        for size in (0, 4096, 256 * 1024):
+            params = {"data": "a" * size} if size else {}
+            with pytest.raises(IDARpcTransportError, match="401"):
+                IDARpcClient(host=info.host, port=info.port).call("example", params)
         client = SessionRegistry().resolve("test")
         with pytest.raises(RemoteJSONRPCError, match="permission_denied"):
             client.call("example", {})

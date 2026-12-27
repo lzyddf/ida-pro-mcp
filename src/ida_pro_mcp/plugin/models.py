@@ -133,6 +133,7 @@ class DisassemblyFunction(TypedDict):
 class Xref(TypedDict):
     address: str
     target: NotRequired[str]
+    parents: NotRequired[list[Function]]
     type: str
     function: Function | None
 
@@ -216,6 +217,7 @@ class DecompilationAttempt(TypedDict):
 
 
 class DatabaseHealth(TypedDict):
+    probe_skipped: NotRequired[bool]
     pid: int
     idb_path: str
     ida_version: str
